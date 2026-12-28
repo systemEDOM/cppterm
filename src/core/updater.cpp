@@ -791,7 +791,7 @@ bool currentPlatformSupported() {
 Result<std::string> assetName(const Version& version) {
     if (!currentPlatformSupported())
         return errResult<std::string>(unsupportedPlatform());
-    return okResult(std::string("cppterm-") + version.toString() + "-" + kWindowsX64AssetSuffix);
+    return okResult(std::string("cppterm-") + version.toString() + "-" + kWindowsX64UpdaterPayloadSuffix);
 }
 
 // ============================ HTTP transport ===================================
