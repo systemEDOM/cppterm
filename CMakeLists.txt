@@ -43,7 +43,21 @@ file(GLOB CPPTERM_HEADERS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/common/*.h")
 
-add_executable(cppterm ${CPPTERM_SOURCES} ${CPPTERM_HEADERS})
+if(WIN32)
+  # Embed the app icon and version metadata in cppterm.exe so Explorer and Task Manager
+  # show the CppTerm icon rather than the generic executable icon.
+  enable_language(RC)
+  file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/favicon.ico" CPPTERM_WIN_ICON)
+  configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/cppterm.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/cppterm.rc"
+    @ONLY)
+  set(CPPTERM_WIN_RESOURCE "${CMAKE_CURRENT_BINARY_DIR}/cppterm.rc")
+  set_source_files_properties("${CPPTERM_WIN_RESOURCE}" PROPERTIES
+    OBJECT_DEPENDS "${CPPTERM_WIN_ICON}")
+endif()
+
+add_executable(cppterm ${CPPTERM_SOURCES} ${CPPTERM_HEADERS} ${CPPTERM_WIN_RESOURCE})
 target_include_directories(cppterm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(cppterm PRIVATE UNICODE _UNICODE NOMINMAX CPPTERM_VERSION="${PROJECT_VERSION}")
 if(MSVC)

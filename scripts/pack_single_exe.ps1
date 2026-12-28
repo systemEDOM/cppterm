@@ -58,10 +58,16 @@ Add-PayloadFile (Join-Path $bin "cppterm.exe") "cppterm.exe"
 Get-ChildItem $bin -Filter *.dll | Where-Object { $_.Name -ne "Qt6Test.dll" } | Sort-Object Name | ForEach-Object {
     Add-PayloadFile $_.FullName $_.Name
 }
-foreach ($d in "platforms", "styles") {
-    $dir = Join-Path $bin $d
-    if (Test-Path $dir) {
-        Get-ChildItem $dir -File | Sort-Object Name | ForEach-Object { Add-PayloadFile $_.FullName "$d/$($_.Name)" }
+# Include every Qt plugin/runtime directory windeployqt deployed (platforms, styles, and any
+# future plugin dirs such as imageformats/tls/iconengines) so new Qt modules are bundled
+# automatically on the next build.
+$pluginDirs = Get-ChildItem $bin -Directory | Where-Object {
+    $_.Name -notin @("assets", "CMakeFiles", "snaps") -and -not $_.Name.StartsWith(".")
+} | Where-Object { Get-ChildItem $_.FullName -Recurse -File -Filter *.dll -ErrorAction SilentlyContinue }
+foreach ($dir in $pluginDirs) {
+    Get-ChildItem $dir.FullName -Recurse -File -Filter *.dll | Sort-Object FullName | ForEach-Object {
+        $rel = $_.FullName.Substring($bin.Length + 1) -replace '\\', '/'
+        Add-PayloadFile $_.FullName $rel
     }
 }
 $assetsDir = Join-Path $bin "assets"
