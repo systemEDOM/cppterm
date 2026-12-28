@@ -79,7 +79,7 @@ target_link_libraries(cppterm PRIVATE
   OpenSSL::Crypto ZLIB::ZLIB
 )
 if(WIN32)
-  target_link_options(cppterm PRIVATE -mwindows -Wl,--gc-sections)
+  target_link_options(cppterm PRIVATE -mwindows -Wl,--gc-sections "$<$<CONFIG:Release>:-s>")
   target_link_libraries(cppterm PRIVATE ws2_32 bcrypt crypt32 advapi32 user32 dwmapi)
 endif()
 if(APPLE)
