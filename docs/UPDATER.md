@@ -12,8 +12,7 @@ the UI and worker orchestration live in `src/app/live.cpp` and
 |---|---|
 | Repository | `systemEDOM/cppterm` (public) |
 | Latest release API | `https://api.github.com/repos/systemEDOM/cppterm/releases/latest` (`Accept: application/vnd.github+json`, capped at 2 MiB) |
-| Windows x64 updater payload | `cppterm-<version>-windows-x64-updater-payload.exe` (raw `cppterm.exe` built by CMake; used by the in-app updater; not standalone) |
-| Windows legacy payload alias | `cppterm-<version>-windows-x64.exe` (same raw payload, kept for auto-updaters <= 0.2.2) |
+| Windows x64 updater payload | `cppterm-<version>-windows-x64-updater-payload.bin` (raw `cppterm.exe` bytes built by CMake; used by the in-app updater; not standalone and not published with an `.exe` extension) |
 | Windows single-file download | `CppTerm-<version>-x64.exe` (LZMA2 launcher bundle containing the runtime) |
 | Linux x64 | `cppterm-<version>-linux-x64` (raw binary) and `CppTerm-<version>-linux-x64.tar.gz` (portable bundle with `cppterm.sh`, `assets/`, bundled non-system libs and Qt platform plugins) |
 | macOS | `CppTerm-<version>-macos-<arch>.zip` (`CppTerm.app` bundle deployed with `macdeployqt`, ad-hoc signed; arch is `arm64` or `x64`) |
@@ -114,16 +113,20 @@ completed API response (`Ok`, `InvalidRelease`, `AssetNotFound`, `InvalidUrl`,
 - Self-update currently supports **Windows x64**. Linux and macOS builds are published as
   manual downloads (the in-app updater shows the manual-download path on those platforms).
 
-The raw updater payload (`cppterm-<version>-windows-x64-updater-payload.exe`)
+The raw updater payload (`cppterm-<version>-windows-x64-updater-payload.bin`)
 replaces the extracted runtime's `cppterm.exe` (inside
 `%LOCALAPPDATA%\CppTerm\runtime\<bundle-id>\` when running from the single-file
-bundle, or directly in a portable folder). It is not standalone: do not run it
-from Downloads; it needs the extracted Qt DLLs and assets next to it. The outer
+bundle, or directly in a portable folder). It is stored as `.bin` so the only
+Windows `.exe` asset is the manual-download single-file bundle, and it is not
+standalone: it needs the extracted Qt DLLs and assets next to it. The outer
 single-file launcher is not modified; new users should download the latest
 single-file bundle (`CppTerm-<version>-x64.exe`), while existing installs update
-their runtime in place. Releases also keep
-`cppterm-<version>-windows-x64.exe` as a legacy alias of the same payload while
-auto-updaters <= 0.2.2 are still expected to update.
+their runtime in place.
+
+**Updating from <= 0.2.2:** those auto-updaters looked for
+`cppterm-<version>-windows-x64.exe`; download `CppTerm-<version>-x64.exe` manually
+once. Releases from 0.2.3 onward publish the payload as `.bin` and expect it in
+that form.
 
 ### Prebuilt Linux and macOS assets
 
@@ -166,8 +169,7 @@ The release workflow is `.github/workflows/release.yml`.
      `CMakeLists.txt` and requires the tagged commit to be on `main`;
    - builds `windows-latest` (MSYS2 UCRT64): all Qt targets, `core_test.exe`, single-file
      bundle (`scripts/pack_single_exe.ps1 -Version <version>`) and raw updater payload
-     (`cppterm-<version>-windows-x64-updater-payload.exe`, plus the legacy
-     `cppterm-<version>-windows-x64.exe` alias);
+     (`cppterm-<version>-windows-x64-updater-payload.bin`);
    - builds `ubuntu-latest`: `core_test`, raw Linux binary and portable `tar.gz`
      (`scripts/package-linux.sh`), then smoke-tests the bundled app with an offscreen
      snapshot;

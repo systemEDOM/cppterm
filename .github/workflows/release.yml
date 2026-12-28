@@ -30,11 +30,10 @@ name: Release
 #
 # Asset contract (all three platforms use the same <version>; only the
 # Windows raw executable is consumed by the in-app CppTerm updater):
-#   cppterm-<version>-windows-x64-updater-payload.exe
+#   cppterm-<version>-windows-x64-updater-payload.bin
 #                                       raw cppterm.exe (Windows self-update
-#                                       payload consumed by the in-app updater)
-#   cppterm-<version>-windows-x64.exe   legacy alias of the updater payload
-#                                       (compatibility for auto-updaters <= 0.2.2)
+#                                       payload consumed by the in-app updater;
+#                                       not a runnable asset on its own)
 #   CppTerm-<version>-x64.exe           Windows single-file bundle (launcher
 #                                       stub + LZMA-compressed runtime
 #                                       payload), manual download
@@ -224,12 +223,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "scripts/pack_single_exe.ps1 failed ($LASTEXITCODE)" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           # Raw updater payload: the as-built cppterm.exe, mirroring the asset
-          # contract the in-app updater consumes. Also publish the old asset
-          # name as a legacy alias so v0.2.1/v0.2.2 auto-updaters keep working.
-          Copy-Item -Force build-qt\cppterm.exe "dist\cppterm-$env:VERSION-windows-x64-updater-payload.exe"
-          Copy-Item -Force build-qt\cppterm.exe "dist\cppterm-$env:VERSION-windows-x64.exe"
-          foreach ($name in @("cppterm-$env:VERSION-windows-x64-updater-payload.exe", "cppterm-$env:VERSION-windows-x64.exe", "CppTerm-$env:VERSION-x64.exe")) {
-            $path = Join-Path dist $name
+          # Raw updater payload: the as-built cppterm.exe, published with a
+          # .bin extension so the only Windows .exe asset is the single-file
+          # bundle users are meant to download manually.
+          Copy-Item -Force build-qt\cppterm.exe "dist\cppterm-$env:VERSION-windows-x64-updater-payload.bin"
+          foreach ($name in @("cppterm-$env:VERSION-windows-x64-updater-payload.bin", "CppTerm-$env:VERSION-x64.exe")) {
             if (-not (Test-Path -LiteralPath $path)) { throw "Missing expected release asset: $path" }
           }
           Get-ChildItem dist | Select-Object Name, Length
@@ -511,8 +509,7 @@ jobs:
           # Fixed-name assets for all three platforms; every one must exist and
           # be non-empty before anything is signed.
           for required in \
-            "cppterm-${VERSION}-windows-x64-updater-payload.exe" \
-            "cppterm-${VERSION}-windows-x64.exe" \
+            "cppterm-${VERSION}-windows-x64-updater-payload.bin" \
             "CppTerm-${VERSION}-x64.exe" \
             "cppterm-${VERSION}-linux-x64" \
             "CppTerm-${VERSION}-linux-x64.tar.gz"; do
@@ -602,19 +599,17 @@ jobs:
           version="${TAG#v}"
           # Prepended to the generated notes: CppTerm binaries are unsigned and
           # integrity is verified through SHA256SUMS.txt + its Ed25519 signature.
-          # Only the Windows updater payloads are consumed by the in-app updater;
+          # Only the Windows updater payload (.bin) is consumed by the in-app updater;
           # all Linux and macOS assets (and the Windows single-file bundle) are
-          # manual downloads. The old Windows payload name is kept as a legacy
-          # alias so auto-updaters <= 0.2.2 can still update to this release.
-          NOTES="$(cat <<EOF
+          # manual downloads.
           **Unsigned builds.** These binaries are not code-signed for distribution: Windows builds have no Authenticode signature, and the macOS build carries only an ad-hoc signature (no Developer ID, no notarization). Windows SmartScreen and macOS Gatekeeper may warn.
 
           Verify downloads against \`SHA256SUMS.txt\` and its detached Ed25519 signature \`SHA256SUMS.txt.sig\` (64 raw signature bytes over the exact SHA256SUMS.txt bytes).
 
           Assets for ${version}:
           - \`CppTerm-${version}-x64.exe\` — Windows single-file bundle (launcher stub + compressed runtime payload) for manual download.
-          - \`cppterm-${version}-windows-x64-updater-payload.exe\` — raw \`cppterm.exe\`, the Windows self-update payload consumed by the in-app updater. Do not run it directly; it needs the extracted runtime DLLs next to it.
-          - \`cppterm-${version}-windows-x64.exe\` — legacy alias of the same raw updater payload, kept only so auto-updaters <= 0.2.2 can update to this release. Do not run it directly.
+          - \`cppterm-${version}-windows-x64-updater-payload.bin\` — raw \`cppterm.exe\` bytes, the Windows self-update payload consumed by the in-app updater. Do not run or open it directly; it needs the extracted runtime DLLs next to it and is not a standalone executable.
+          - **Updating from <= 0.2.2:** older auto-updaters expected \`cppterm-<version>-windows-x64.exe\`; download \`CppTerm-${version}-x64.exe\` manually once. From this release onward the in-app updater uses the \`.bin\` payload.
           - \`CppTerm-${version}-linux-x64.tar.gz\` — Linux x64 portable bundle for manual download; extract in a trusted directory and run \`./cppterm.sh\` (X11 or Wayland/XWayland; OpenGL driver only for \`--render gl\`, GPU optional).
           - \`cppterm-${version}-linux-x64\` — raw Linux x64 \`cppterm\` binary for manual download (needs a compatible Qt 6 runtime; the tarball above is the self-contained Linux download).
           - \`CppTerm-${version}-macos-*.zip\` — macOS \`cppterm.app\` bundle (ad-hoc signed, not notarized) for manual download.

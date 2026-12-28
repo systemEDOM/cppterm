@@ -2,7 +2,7 @@
 // SHA256SUMS verification, staging/apply/rollback and persistent state.
 //
 // Release contract (repo systemEDOM/cppterm):
-//   asset:     cppterm-<version>-windows-x64-updater-payload.exe (raw updater payload)
+//   asset:     cppterm-<version>-windows-x64-updater-payload.bin (raw updater payload)
 //   checksums: SHA256SUMS.txt (<64 lowercase hex>  <filename>)
 //   signature: SHA256SUMS.txt.sig (64 raw Ed25519 bytes over the exact checksums bytes)
 // See README.md and docs/UPDATER.md for the full contract.
@@ -25,7 +25,7 @@ constexpr const char* kReleaseHtmlPrefix = "https://github.com/systemEDOM/cppter
 constexpr const char* kFallbackReleaseUrl = "https://github.com/systemEDOM/cppterm/releases/latest";
 constexpr const char* kChecksumsAsset = "SHA256SUMS.txt";
 constexpr const char* kChecksumsSignatureAsset = "SHA256SUMS.txt.sig";
-constexpr const char* kWindowsX64UpdaterPayloadSuffix = "windows-x64-updater-payload.exe";
+constexpr const char* kWindowsX64UpdaterPayloadSuffix = "windows-x64-updater-payload.bin";
 constexpr uint64_t kCheckIntervalSecs = 86400;
 constexpr size_t kApiMaxBytes = 2u * 1024u * 1024u;
 constexpr size_t kNotesMaxBytes = 4096u;
@@ -99,7 +99,7 @@ struct Version {
 
 // Self-update is only offered on Windows x64 builds currently.
 bool currentPlatformSupported();
-// Returns the release asset name (e.g. cppterm-0.2.2-windows-x64-updater-payload.exe) or
+// Returns the release asset name (e.g. cppterm-0.2.2-windows-x64-updater-payload.bin) or
 // UnsupportedPlatform for platforms without a self-update payload.
 Result<std::string> assetName(const Version& version);
 

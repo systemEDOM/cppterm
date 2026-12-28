@@ -355,7 +355,7 @@ int main() {
             }
         };
         const std::string tag = "v0.2.2";
-        const std::string assetNameExpected = "cppterm-0.2.2-windows-x64-updater-payload.exe";
+        const std::string assetNameExpected = "cppterm-0.2.2-windows-x64-updater-payload.bin";
         const std::string base = "https://github.com/systemEDOM/cppterm/releases/download/v0.2.2/";
         auto assetObj = [&](const std::string& name, uint64_t size) {
             QJsonObject a;
