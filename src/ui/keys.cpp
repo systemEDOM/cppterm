@@ -1,0 +1,862 @@
+// Keychain and Known hosts overlays (immediate-mode Qt implementation).
+#include "app/app.h"
+#include "common/platform.h"
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+const TextStyle PUB_KEY_STYLE{FontFace::MonoRegular, 11.5f, 17.5f, 0.0f};
+
+float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
+    if (s.empty())
+        return 0.0f;
+    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
+}
+
+std::string trimStr(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace((unsigned char)s[a]))
+        ++a;
+    while (b > a && std::isspace((unsigned char)s[b - 1]))
+        --b;
+    return s.substr(a, b - a);
+}
+
+std::string lowerAscii(std::string s) {
+    for (char& c : s)
+        c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+// Clip a hit rect to a scrolling viewport so clipped rows are not clickable.
+void hitClipped(Ui& ui, const std::string& id, Rect r, Rect vp) {
+    float x0 = std::max(r.x, vp.x), y0 = std::max(r.y, vp.y);
+    float x1 = std::min(r.r(), vp.r()), y1 = std::min(r.b(), vp.b());
+    if (x1 > x0 && y1 > y0)
+        ui.hit(id, Rect(x0, y0, x1 - x0, y1 - y0));
+}
+
+// Panel fills that keep only the corners touching a rounded dialog corner round.
+void fillRoundLeft(Gfx& g, Rect r, float rad, Color c) {
+    if (r.w <= 0 || r.h <= 0)
+        return;
+    g.fillRound(r, rad, c);
+    g.fillRect(Rect(r.x, r.y, r.w, std::max(0.0f, r.h - rad)), c);
+    g.fillRect(Rect(r.x, r.y + r.h - rad, std::max(0.0f, r.w - rad), rad), c);
+}
+
+void fillRoundBottom(Gfx& g, Rect r, float rad, Color c) {
+    if (r.w <= 0 || r.h <= 0)
+        return;
+    g.fillRound(r, rad, c);
+    g.fillRect(Rect(r.x, r.y, r.w, std::max(0.0f, r.h - rad)), c);
+}
+
+// Shorten the middle of a string (fingerprints) so the tail stays visible.
+std::string ellipsizeMiddle(Gfx& g, const std::string& s, const TextStyle& st, float maxW) {
+    if (g.textWidth(s, st) <= maxW)
+        return s;
+    const std::string ell = "\xE2\x80\xA6";
+    if (s.size() < 4 || g.textWidth(ell, st) > maxW)
+        return ell;
+    size_t n = s.size();
+    for (size_t keep = n - 1; keep >= 2; --keep) {
+        size_t left = (keep + 1) / 2, right = keep / 2;
+        std::string cand = s.substr(0, left) + ell + s.substr(n - right);
+        if (g.textWidth(cand, st) <= maxW)
+            return cand;
+    }
+    return ell;
+}
+
+// Clipboard (native implementation lives in platform_*.cpp).
+void clipWrite(const std::string& utf8) {
+    platform::clipboardWrite(utf8);
+}
+
+std::vector<std::string> hostsUsingKey(const App& app, const std::string& keyId) {
+    std::vector<std::string> labels;
+    for (const auto& h : app.data.hosts) {
+        if (h.key_id && *h.key_id == keyId)
+            labels.push_back(h.label);
+    }
+    return labels;
+}
+
+std::string usedByMessage(const std::string& keyName, const std::vector<std::string>& labels) {
+    std::string msg = "Can't remove " + keyName + ". It is used by " + std::to_string(labels.size()) +
+                      (labels.size() == 1 ? " host: " : " hosts: ");
+    for (size_t i = 0; i < labels.size(); ++i) {
+        if (i)
+            msg += ", ";
+        msg += labels[i];
+    }
+    msg += ". Change their authentication first.";
+    return msg;
+}
+
+// ============================ Keychain ============================
+
+struct KeyFormLayout {
+    float w = 0, innerW = 0;
+    bool generating = true;
+    std::string hint, help;
+    float captionH = 0, segH = 0, nameErrH = 0, nameBlockH = 0, passHintH = 0, passBlockH = 0, helpH = 0;
+    float actionsH = 28.0f;
+    float h = 0;
+};
+
+KeyFormLayout layoutKeyForm(Gfx& g, const App& app, float w) {
+    KeyFormLayout m;
+    const KeychainState& kc = app.keychain;
+    m.w = w;
+    m.innerW = w - 28.0f;
+    m.generating = kc.form == KeyForm::Generate;
+    m.hint = m.generating ? "Optional. Leave blank for a key without a passphrase."
+                          : "Required only if the imported key is protected.";
+    m.help =
+        m.generating
+            ? "The private half is sealed in the vault immediately. Only the public key and fingerprint are shown here."
+            : "In the wired app this reads a key file from disk and seals it into the vault. The demo creates a "
+              "synthetic key record and never touches your filesystem.";
+    m.captionH = ts::SMALL_MEDIUM.lh;
+    m.segH = m.generating ? 0.0f : 30.0f;
+    m.nameErrH = wrapH(g, kc.nameError, ts::SMALL, m.innerW);
+    m.nameBlockH = ts::LABEL.lh + 5.0f + metrics::INPUT_H + (m.nameErrH > 0.0f ? 5.0f + m.nameErrH : 0.0f);
+    m.passHintH = wrapH(g, m.hint, ts::SMALL, m.innerW);
+    m.passBlockH = ts::LABEL.lh + 5.0f + metrics::INPUT_H + 5.0f + m.passHintH;
+    m.helpH = wrapH(g, m.help, ts::SMALL, m.innerW);
+    float total = 14.0f + m.captionH;
+    if (m.segH > 0.0f)
+        total += 11.0f + m.segH;
+    total += 11.0f + m.nameBlockH + 11.0f + m.passBlockH + 11.0f + m.helpH + 11.0f + m.actionsH + 14.0f;
+    m.h = total;
+    return m;
+}
+
+void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, const KeyFormLayout& m) {
+    Gfx& g = *ui.g;
+    KeychainState& kc = app.keychain;
+    Rect card(x, y, w, m.h);
+    g.fillRound(card, metrics::R_MD, t.raised);
+    g.strokeRound(card, metrics::R_MD, t.hairline, 1.0f);
+    float ix = x + 14.0f, iw = m.innerW, cy = y + 14.0f;
+    g.drawText(Rect(ix, cy, iw, m.captionH), m.generating ? "Generate a new Ed25519 key" : "Import an existing key",
+               ts::SMALL_MEDIUM, t.text_soft, HAlign::Left, VAlign::Middle);
+    cy += m.captionH + 11.0f;
+    if (m.segH > 0.0f) {
+        widgets::segmented(ui, "key-import-type", ix, cy, 260.0f, {"Ed25519", "RSA 4096"},
+                           std::clamp(kc.importType, 0, 1), t);
+        cy += 30.0f + 11.0f;
+    }
+    // Key name
+    {
+        bool err = !kc.nameError.empty();
+        g.drawText(Rect(ix, cy, iw, ts::LABEL.lh), "Key name", ts::LABEL, err ? t.danger_text : t.text_soft,
+                   HAlign::Left, VAlign::Middle);
+        cy += ts::LABEL.lh + 5.0f;
+        widgets::textField(ui, "keychain:name", Rect(ix, cy, iw, metrics::INPUT_H), kc.name, "e.g. release-signing", t,
+                           false, err);
+        cy += metrics::INPUT_H;
+        if (err) {
+            cy += 5.0f;
+            g.drawText(Rect(ix, cy, iw, m.nameErrH + 1.0f), kc.nameError, ts::SMALL, t.danger_text, HAlign::Left,
+                       VAlign::Top, (unsigned)TextFlags::Wrap);
+            cy += m.nameErrH;
+        }
+        cy += 11.0f;
+    }
+    // Passphrase
+    {
+        g.drawText(Rect(ix, cy, iw, ts::LABEL.lh), "Passphrase", ts::LABEL, t.text_soft, HAlign::Left, VAlign::Middle);
+        cy += ts::LABEL.lh + 5.0f;
+        widgets::textField(ui, "keychain:passphrase", Rect(ix, cy, iw, metrics::INPUT_H), kc.passphrase, "Optional", t,
+                           false, false, true, false);
+        cy += metrics::INPUT_H + 5.0f;
+        g.drawText(Rect(ix, cy, iw, m.passHintH + 1.0f), m.hint, ts::SMALL, t.muted, HAlign::Left, VAlign::Top,
+                   (unsigned)TextFlags::Wrap);
+        cy += m.passHintH + 11.0f;
+    }
+    // Help paragraph
+    g.drawText(Rect(ix, cy, iw, m.helpH + 1.0f), m.help, ts::SMALL, t.muted, HAlign::Left, VAlign::Top,
+               (unsigned)TextFlags::Wrap);
+    cy += m.helpH + 11.0f;
+    // Actions (right aligned)
+    {
+        const char* label = m.generating ? "Generate key" : "Import key";
+        Icon icon = m.generating ? Icon::Plus : Icon::Key;
+        float submitW = widgets::btnWidth(ui, label, true, true);
+        float cancelW = widgets::btnWidth(ui, "Cancel", true, false);
+        float sx = ix + iw - submitW;
+        float cx = sx - 8.0f - cancelW;
+        widgets::btn(ui, "key-form:cancel", Rect(cx, cy, cancelW, 28.0f), "Cancel", BtnKind::Ghost, t, true);
+        widgets::btn(ui, "keychain:submit-form", Rect(sx, cy, submitW, 28.0f), label, BtnKind::Primary, t, true, true,
+                     icon, 14.0f);
+    }
+}
+
+void keychainSubmitForm(App& app) {
+    KeychainState& kc = app.keychain;
+    bool generating = kc.form == KeyForm::Generate;
+    std::string name = trimStr(kc.name);
+    if (name.empty()) {
+        kc.nameError = "Give this key a name.";
+        return;
+    }
+    for (const auto& k : app.data.keys) {
+        if (lowerAscii(k.name) == lowerAscii(name)) {
+            kc.nameError = "A key with this name already exists.";
+            return;
+        }
+    }
+    kc.nameError.clear();
+    kc.actionError.clear();
+
+    int64_t stamp = nowMillis();
+    std::string fp =
+        synthFingerprint(std::string(generating ? "gen|" : "import|") + name + "|" + std::to_string(stamp));
+    std::string keyType, pub;
+    if (generating) {
+        keyType = "ssh-ed25519";
+        pub = synthPublicKey("ssh-ed25519", fp, name + "@cppterm");
+    } else if (kc.importType == 1) {
+        keyType = "ssh-rsa";
+        std::string blob = synthFingerprint(fp);
+        if (blob.rfind("SHA256:", 0) == 0)
+            blob = blob.substr(7);
+        if (blob.size() > 40)
+            blob.resize(40);
+        pub = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" + blob + " " + name + "@imported";
+    } else {
+        keyType = "ssh-ed25519";
+        pub = synthPublicKey("ssh-ed25519", fp, name + "@imported");
+    }
+
+    SshKey key;
+    key.id = newUuid();
+    key.name = name;
+    key.key_type = keyType;
+    key.fingerprint_sha256 = fp;
+    key.public_key = pub;
+    key.has_passphrase = !kc.passphrase.empty();
+    key.created_at = stamp;
+    key.updated_at = stamp;
+    app.data.keys.push_back(key);
+
+    kc.selected = key.id;
+    kc.form = KeyForm::None;
+    kc.passphrase.clear();
+    kc.keyText.clear();
+    kc.importType = 0;
+    kc.nameError.clear();
+    kc.actionError.clear();
+    kc.confirmRemove = false;
+    app.addToast(ToastKind::Success, generating ? "Key generated" : "Key imported");
+}
+
+void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
+    Gfx& g = *ui.g;
+    Rect full(0, 0, w, h);
+    widgets::scrim(g, full, t);
+    ui.hit("overlay:scrim", full);
+
+    float dw = std::min(880.0f, w - 40.0f);
+    float dh = std::min(600.0f, h - 40.0f);
+    if (dw < 320.0f || dh < 200.0f) {
+        ui.hit("keychain:dialog", full);
+        return;
+    }
+    Rect dlg((w - dw) * 0.5f, (h - dh) * 0.5f, dw, dh);
+
+    widgets::dialogBox(g, dlg, t);
+    ui.hit("keychain:dialog", dlg);
+    float headerBottom = widgets::dialogHeader(
+        ui, dlg, "Keychain", "SSH keys sealed in your vault. Only public halves and fingerprints are shown.", t);
+    float bodyY = headerBottom + 1.0f;
+    float bodyH = dlg.b() - bodyY;
+    const float leftW = 266.0f;
+    KeychainState& kc = app.keychain;
+
+    // ---------------- Left column ----------------
+    Rect left(dlg.x, bodyY, leftW, bodyH);
+    fillRoundLeft(g, left, metrics::R_XL, t.bg);
+    g.fillRect(Rect(left.r() - 1.0f, bodyY, 1.0f, bodyH), t.hairline_soft);
+
+    const float toolbarH = 48.0f;
+    {
+        float bx = left.x + 12.0f, by = bodyY + 10.0f;
+        float gw = widgets::btnWidth(ui, "Generate", true, true);
+        widgets::btn(ui, "key-form:generate", Rect(bx, by, gw, 28.0f), "Generate", BtnKind::Primary, t, true, true,
+                     Icon::Plus, 14.0f);
+        bx += gw + 6.0f;
+        float iw = widgets::btnWidth(ui, "Import key", true, true);
+        widgets::btn(ui, "key-form:import", Rect(bx, by, iw, 28.0f), "Import key", BtnKind::Subtle, t, true, true,
+                     Icon::Download, 14.0f);
+        g.fillRect(Rect(left.x, bodyY + toolbarH - 1.0f, leftW - 1.0f, 1.0f), t.hairline_soft);
+    }
+
+    Rect listVp(left.x, bodyY + toolbarH, leftW - 1.0f, bodyH - toolbarH);
+    if (app.data.keys.empty()) {
+        float tw = listVp.w - 24.0f;
+        float y = listVp.y + 24.0f;
+        g.drawText(Rect(listVp.x + 12.0f, y, tw, ts::SMALL_MEDIUM.lh), "No keys yet", ts::SMALL_MEDIUM, t.text_soft,
+                   HAlign::Center, VAlign::Middle);
+        y += ts::SMALL_MEDIUM.lh + 6.0f;
+        std::string sub = "Generate or import a key to use it for hosts.";
+        float sh = wrapH(g, sub, ts::SMALL, tw);
+        g.drawText(Rect(listVp.x + 12.0f, y, tw, sh + 1.0f), sub, ts::SMALL, t.muted, HAlign::Center, VAlign::Top,
+                   (unsigned)TextFlags::Wrap);
+    } else {
+        const float pad = 8.0f, gap = 2.0f, rowH = 53.0f;
+        size_t n = app.data.keys.size();
+        float contentH = pad * 2.0f + (float)n * rowH + (float)(n - 1) * gap;
+        float off = ui.scrollBegin("keychain-list", listVp, contentH);
+        float rowW = listVp.w - pad * 2.0f;
+        float rowY = listVp.y + pad - off;
+        for (size_t i = 0; i < n; ++i) {
+            const SshKey& key = app.data.keys[i];
+            Rect row(listVp.x + pad, rowY, rowW, rowH);
+            if (row.b() > listVp.y && row.y < listVp.b()) {
+                bool selected = kc.selected && *kc.selected == key.id;
+                std::string rowId = "key-select:" + key.id;
+                bool hover = ui.isHot(rowId), press = ui.isActive(rowId);
+                Color fill = Color::transparent();
+                if (selected)
+                    fill = press ? t.press : hover ? t.accent.withA(0.18f) : t.accent_soft;
+                else
+                    fill = press ? t.press : hover ? t.hover : Color::transparent();
+                if (fill.a > 0)
+                    g.fillRound(row, metrics::R_SM, fill);
+                if (selected)
+                    g.strokeRound(row, metrics::R_SM, t.accent_line, 1.0f);
+                Rect tile(row.x + 9.0f, row.y + (rowH - 30.0f) * 0.5f, 30.0f, 30.0f);
+                g.fillRound(tile, metrics::R_SM, t.panel);
+                g.strokeRound(tile, metrics::R_SM, t.hairline, 1.0f);
+                drawIcon(g, Icon::Key, Rect(tile.cx() - 7.5f, tile.cy() - 7.5f, 15.0f, 15.0f),
+                         selected ? t.accent_text : t.muted);
+                float tx = tile.r() + 9.0f, tw = row.r() - 9.0f - tx;
+                g.drawText(Rect(tx, row.y + 8.0f, tw, ts::BODY_MEDIUM.lh), key.name, ts::BODY_MEDIUM, t.text,
+                           HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+                float metaY = row.y + 8.0f + ts::BODY_MEDIUM.lh + 2.0f;
+                float kw = std::min(g.textWidth(key.key_type, ts::MONO_MICRO), tw);
+                g.drawText(Rect(tx, metaY, tw, ts::MONO_MICRO.lh), key.key_type, ts::MONO_MICRO, t.muted, HAlign::Left,
+                           VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+                if (key.has_passphrase && kw + 5.0f + 11.0f <= tw) {
+                    drawIcon(g, Icon::Lock,
+                             Rect(tx + kw + 5.0f, metaY + (ts::MONO_MICRO.lh - 11.0f) * 0.5f, 11.0f, 11.0f), t.muted);
+                }
+                hitClipped(ui, rowId, row, listVp);
+            }
+            rowY += rowH + gap;
+        }
+        ui.scrollEnd();
+    }
+
+    // ---------------- Right column ----------------
+    Rect rightVp(left.r(), bodyY, dlg.w - leftW, bodyH);
+    float cw = rightVp.w - 40.0f;
+    int kidx = -1;
+    if (kc.selected)
+        kidx = app.keyIndex(*kc.selected);
+
+    if (kidx < 0) {
+        // Empty detail (optionally with the Generate / Import form so a fresh vault can add keys).
+        bool hasForm = kc.form != KeyForm::None;
+        float formW = std::min(cw, 440.0f);
+        KeyFormLayout fm;
+        if (hasForm)
+            fm = layoutKeyForm(g, app, formW);
+        float actionErrH = kc.actionError.empty() ? 0.0f : widgets::noteHeight(g, formW, "", kc.actionError, t);
+        std::string sub = "Generate an Ed25519 key or import one to get started.";
+        float subW = std::min(cw, 380.0f);
+        float subH = wrapH(g, sub, ts::SMALL, subW);
+        float errGap = hasForm ? 10.0f : 14.0f;
+        float stackH = 26.0f + 8.0f + ts::BODY_MEDIUM.lh + 8.0f + subH;
+        if (hasForm)
+            stackH += 24.0f + fm.h;
+        if (!kc.actionError.empty())
+            stackH += errGap + actionErrH;
+        float contentH = std::max(rightVp.h, stackH + 32.0f);
+        float off = ui.scrollBegin("keychain-empty", rightVp, contentH);
+        float y = rightVp.y + off + (contentH - stackH) * 0.5f;
+        float midX = rightVp.x + rightVp.w * 0.5f;
+        drawIcon(g, Icon::Key, Rect(midX - 13.0f, y, 26.0f, 26.0f), t.muted);
+        y += 26.0f + 8.0f;
+        g.drawText(Rect(rightVp.x + 24.0f, y, rightVp.w - 48.0f, ts::BODY_MEDIUM.lh), "No keys yet", ts::BODY_MEDIUM,
+                   t.text_soft, HAlign::Center, VAlign::Middle);
+        y += ts::BODY_MEDIUM.lh + 8.0f;
+        g.drawText(Rect(midX - subW * 0.5f, y, subW, subH + 1.0f), sub, ts::SMALL, t.muted, HAlign::Center, VAlign::Top,
+                   (unsigned)TextFlags::Wrap);
+        y += subH;
+        if (hasForm) {
+            y += 24.0f;
+            drawKeyForm(ui, app, t, midX - formW * 0.5f, y, formW, fm);
+            y += fm.h;
+        }
+        if (!kc.actionError.empty()) {
+            y += errGap;
+            widgets::note(ui, midX - formW * 0.5f, y, formW, NoteTone::Danger, Icon::Warning, "", kc.actionError, t);
+        }
+        ui.scrollEnd();
+    } else {
+        const SshKey& key = app.data.keys[(size_t)kidx];
+        const float gap = 14.0f;
+        bool hasForm = kc.form != KeyForm::None;
+        KeyFormLayout fm;
+        if (hasForm)
+            fm = layoutKeyForm(g, app, cw);
+        float actionErrH = kc.actionError.empty() ? 0.0f : widgets::noteHeight(g, cw, "", kc.actionError, t);
+
+        // Fingerprint block.
+        const float copyBtn = 28.0f;
+        float fpTextW = cw - 8.0f - copyBtn;
+        float fpTextH = wrapH(g, key.fingerprint_sha256, ts::MONO, fpTextW);
+        float fpRowH = std::max(fpTextH, copyBtn);
+        float fpH = ts::LABEL.lh + 5.0f + fpRowH;
+        // Public key block.
+        float pubTextW = cw - 24.0f;
+        float pubTextH = wrapH(g, key.public_key, PUB_KEY_STYLE, pubTextW);
+        float pubCardH = 12.0f + pubTextH + 10.0f + 28.0f + 12.0f;
+        float pubH = ts::LABEL.lh + 6.0f + pubCardH;
+        // Secrecy note.
+        const std::string infoText =
+            "Only the public half is shown here. Private material never leaves the vault and is never written to logs.";
+        float infoH = widgets::noteHeight(g, cw, "", infoText, t);
+        // Remove row / confirm bar.
+        const float removeRowH = 28.0f, confirmBarH = 48.0f;
+        float removeH = kc.confirmRemove ? confirmBarH : removeRowH;
+
+        float contentH = 16.0f + 46.0f;
+        if (hasForm)
+            contentH += gap + fm.h;
+        if (actionErrH > 0.0f)
+            contentH += gap + actionErrH;
+        contentH += gap + fpH + gap + pubH + gap + infoH + gap + removeH + 16.0f;
+
+        float off = ui.scrollBegin("keychain-detail", rightVp, contentH);
+        float x = rightVp.x + 20.0f;
+        float y = rightVp.y - off + 16.0f;
+
+        // Header: name + badges.
+        g.drawText(Rect(x, y, cw, ts::H2.lh), key.name, ts::H2, t.text, HAlign::Left, VAlign::Middle,
+                   (unsigned)TextFlags::Ellipsis);
+        float bx = x;
+        float badgeY = y + ts::H2.lh + 6.0f;
+        bx += widgets::drawBadge(g, bx, badgeY, key.key_type, BadgeTone::Accent, t) + 6.0f;
+        widgets::drawBadge(g, bx, badgeY, key.has_passphrase ? "Passphrase protected" : "No passphrase",
+                           BadgeTone::Neutral, t);
+        y += 46.0f;
+
+        if (hasForm) {
+            y += gap;
+            drawKeyForm(ui, app, t, x, y, cw, fm);
+            y += fm.h;
+        }
+        if (actionErrH > 0.0f) {
+            y += gap;
+            widgets::note(ui, x, y, cw, NoteTone::Danger, Icon::Warning, "", kc.actionError, t);
+            y += actionErrH;
+        }
+
+        // SHA256 fingerprint.
+        y += gap;
+        g.drawText(Rect(x, y, cw, ts::LABEL.lh), "SHA256 fingerprint", ts::LABEL, t.text_soft, HAlign::Left,
+                   VAlign::Middle);
+        y += ts::LABEL.lh + 5.0f;
+        g.drawText(Rect(x, y, fpTextW, fpTextH + 1.0f), key.fingerprint_sha256, ts::MONO, t.text, HAlign::Left,
+                   VAlign::Top, (unsigned)TextFlags::Wrap);
+        widgets::iconBtn(ui, "keychain:copy-fp",
+                         Rect(x + cw - copyBtn, y + (fpRowH - copyBtn) * 0.5f, copyBtn, copyBtn), Icon::Copy,
+                         IconBtnKind::Subtle, t, 14.0f);
+        y += fpRowH;
+
+        // Public key card.
+        y += gap;
+        g.drawText(Rect(x, y, cw, ts::LABEL.lh), "Public key", ts::LABEL, t.text_soft, HAlign::Left, VAlign::Middle);
+        y += ts::LABEL.lh + 6.0f;
+        {
+            Rect card(x, y, cw, pubCardH);
+            g.fillRound(card, metrics::R_MD, t.input_bg);
+            g.strokeRound(card, metrics::R_MD, t.hairline, 1.0f);
+            float ix = x + 12.0f, iy = y + 12.0f;
+            g.drawText(Rect(ix, iy, pubTextW, pubTextH + 1.0f), key.public_key, PUB_KEY_STYLE, t.text_soft,
+                       HAlign::Left, VAlign::Top, (unsigned)TextFlags::Wrap);
+            float ry = iy + pubTextH + 10.0f;
+            float cbw = widgets::btnWidth(ui, "Copy public key", true, true);
+            widgets::btn(ui, "keychain:copy-pub", Rect(ix, ry, cbw, 28.0f), "Copy public key", BtnKind::Subtle, t, true,
+                         true, Icon::Copy, 14.0f);
+            std::string added = "Added " + formatDate(key.created_at);
+            g.drawText(Rect(ix + cbw + 8.0f, ry, std::max(0.0f, cw - 24.0f - cbw - 8.0f), 28.0f), added, ts::SMALL,
+                       t.muted, HAlign::Right, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+            y += pubCardH;
+        }
+
+        // Secrecy note.
+        y += gap;
+        widgets::note(ui, x, y, cw, NoteTone::Info, Icon::ShieldCheck, "", infoText, t);
+        y += infoH;
+
+        // Remove row.
+        y += gap;
+        std::vector<std::string> usedBy = hostsUsingKey(app, key.id);
+        if (kc.confirmRemove) {
+            Rect bar(x, y, cw, confirmBarH);
+            g.fillRound(bar, metrics::R_MD, t.danger_soft);
+            g.strokeRound(bar, metrics::R_MD, t.danger.withA(0.36f), 1.0f);
+            float rmW = widgets::btnWidth(ui, "Remove", true, true);
+            float cnW = widgets::btnWidth(ui, "Cancel", true, false);
+            float ry = y + (confirmBarH - 28.0f) * 0.5f;
+            float rmX = x + cw - 10.0f - rmW;
+            float cnX = rmX - 8.0f - cnW;
+            float tx = x + 10.0f, tw = std::max(0.0f, cnX - 8.0f - tx);
+            g.drawText(Rect(tx, ry, tw, 28.0f), "Remove this key from the vault?", ts::SMALL_MEDIUM, t.danger_text,
+                       HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+            widgets::btn(ui, "keychain:remove-cancel", Rect(cnX, ry, cnW, 28.0f), "Cancel", BtnKind::Ghost, t, true);
+            widgets::btn(ui, "keychain:remove-confirm", Rect(rmX, ry, rmW, 28.0f), "Remove", BtnKind::Danger, t, true,
+                         true, Icon::Trash, 14.0f);
+        } else {
+            float rw = widgets::btnWidth(ui, "Remove key", true, true);
+            widgets::btn(ui, "keychain:remove-ask", Rect(x, y, rw, 28.0f), "Remove key", BtnKind::SoftDanger, t, true,
+                         true, Icon::Trash, 14.0f);
+            std::string used = "Used by " + std::to_string(usedBy.size()) + " host(s)";
+            g.drawText(Rect(x + rw + 8.0f, y, std::max(0.0f, cw - rw - 8.0f), 28.0f), used, ts::SMALL, t.muted,
+                       HAlign::Right, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        }
+        ui.scrollEnd();
+    }
+
+    // Re-stroke the dialog outline over the column fills.
+    g.strokeRound(dlg, metrics::R_XL, t.overlay_border, 1.0f);
+}
+
+// ============================ Known hosts ============================
+
+void paintKnownHostsImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
+    Gfx& g = *ui.g;
+    Rect full(0, 0, w, h);
+    widgets::scrim(g, full, t);
+    ui.hit("overlay:scrim", full);
+
+    float dw = std::min(900.0f, w - 40.0f);
+    float dh = std::min(580.0f, h - 40.0f);
+    if (dw < 320.0f || dh < 200.0f) {
+        ui.hit("known:dialog", full);
+        return;
+    }
+    Rect dlg((w - dw) * 0.5f, (h - dh) * 0.5f, dw, dh);
+
+    widgets::dialogBox(g, dlg, t);
+    ui.hit("known:dialog", dlg);
+    float headerBottom =
+        widgets::dialogHeader(ui, dlg, "Known hosts",
+                              "Servers you trust. A new server is confirmed before connecting (trust on first use); a "
+                              "changed key blocks the session until you replace it deliberately.",
+                              t);
+    float bodyY = headerBottom + 1.0f;
+
+    const KnownHost* deleting = nullptr;
+    if (app.knownState.del) {
+        int di = app.knownIndex(*app.knownState.del);
+        if (di >= 0)
+            deleting = &app.data.known_hosts[(size_t)di];
+    }
+
+    // ---- Footer metrics (computed first so the table viewport can flex) ----
+    const std::string footText =
+        "CppTerm checks every host key before it sends credentials. Mismatches block the session.";
+    float doneW = widgets::btnWidth(ui, "Done", true, false);
+    float footTextX = dlg.x + 20.0f + 15.0f + 8.0f;
+    float footTextW = std::max(60.0f, dlg.x + dw - 20.0f - doneW - 10.0f - footTextX);
+    float footTextH = wrapH(g, footText, ts::SMALL, footTextW);
+    float normalFooterH = 1.0f + 12.0f + std::max(28.0f, footTextH) + 12.0f;
+
+    std::string delTitle, delSub = "The next connection to this server will ask you to trust its key again.";
+    float delCancelW = 0.0f, delRemoveW = 0.0f, delTextW = 0.0f, delSubH = 0.0f, delTextH = 0.0f, delInnerH = 28.0f;
+    float confirmFooterH = 0.0f;
+    if (deleting) {
+        delTitle = "Remove the trusted key for " + deleting->hostname + ":" + std::to_string(deleting->port) + "?";
+        delCancelW = widgets::btnWidth(ui, "Cancel", true, false);
+        delRemoveW = widgets::btnWidth(ui, "Remove key", true, true);
+        delTextW = std::max(80.0f, dw - 40.0f - delCancelW - 10.0f - delRemoveW - 10.0f);
+        delSubH = wrapH(g, delSub, ts::SMALL, delTextW);
+        delTextH = ts::SMALL_MEDIUM.lh + 1.0f + delSubH;
+        delInnerH = std::max(delTextH, 28.0f);
+        confirmFooterH = 1.0f + 12.0f + delInnerH + 12.0f;
+    }
+    float footerH = deleting ? confirmFooterH : normalFooterH;
+    float footerY = dlg.b() - footerH;
+
+    // ---- Body ----
+    if (app.data.known_hosts.empty()) {
+        std::string sub =
+            "The next time you connect to a new server, CppTerm asks you to verify its fingerprint first.";
+        float subW = std::min(420.0f, dw - 48.0f);
+        float subH = wrapH(g, sub, ts::SMALL, subW);
+        float total = 48.0f + 8.0f + ts::BODY_MEDIUM.lh + 8.0f + subH;
+        float midH = footerY - bodyY;
+        float y = bodyY + std::max(12.0f, (midH - total) * 0.5f);
+        float midX = dlg.x + dw * 0.5f;
+        Rect tile(midX - 24.0f, y, 48.0f, 48.0f);
+        g.fillRound(tile, metrics::R_LG, t.raised);
+        g.strokeRound(tile, metrics::R_LG, t.hairline, 1.0f);
+        drawIcon(g, Icon::ShieldCheck, Rect(tile.cx() - 12.0f, tile.cy() - 12.0f, 24.0f, 24.0f), t.muted);
+        y += 48.0f + 8.0f;
+        g.drawText(Rect(dlg.x + 24.0f, y, dw - 48.0f, ts::BODY_MEDIUM.lh), "No trusted host keys yet", ts::BODY_MEDIUM,
+                   t.text_soft, HAlign::Center, VAlign::Middle);
+        y += ts::BODY_MEDIUM.lh + 8.0f;
+        g.drawText(Rect(midX - subW * 0.5f, y, subW, subH + 1.0f), sub, ts::SMALL, t.muted, HAlign::Center, VAlign::Top,
+                   (unsigned)TextFlags::Wrap);
+    } else {
+        const float padX = 20.0f, colGap = 10.0f;
+        const float wKey = 150.0f, wFp = 268.0f, wAdded = 94.0f, wDel = 28.0f;
+        const float headH = 32.0f, rowH = 48.0f;
+        float hostW = std::max(60.0f, dw - padX * 2.0f - (wKey + wFp + wAdded + wDel + colGap * 4.0f));
+        float xHost = dlg.x + padX;
+        float xKey = xHost + hostW + colGap;
+        float xFp = xKey + wKey + colGap;
+        float xAdded = xFp + wFp + colGap;
+        float xDel = xAdded + wAdded + colGap;
+
+        // Header row.
+        Rect head(dlg.x, bodyY, dw, headH);
+        g.fillRect(Rect(head.x, head.b() - 1.0f, head.w, 1.0f), t.hairline_soft);
+        g.drawText(Rect(xHost, head.y, hostW, headH), "Host", ts::LABEL, t.muted, HAlign::Left, VAlign::Middle);
+        g.drawText(Rect(xKey, head.y, wKey, headH), "Key type", ts::LABEL, t.muted, HAlign::Left, VAlign::Middle);
+        g.drawText(Rect(xFp, head.y, wFp, headH), "SHA256 fingerprint", ts::LABEL, t.muted, HAlign::Left,
+                   VAlign::Middle);
+        g.drawText(Rect(xAdded, head.y, wAdded, headH), "Added", ts::LABEL, t.muted, HAlign::Left, VAlign::Middle);
+
+        // Rows.
+        Rect vp(dlg.x, head.b(), dw, std::max(0.0f, footerY - head.b()));
+        size_t n = app.data.known_hosts.size();
+        float contentH = (float)n * rowH;
+        float off = ui.scrollBegin("known-scroll", vp, contentH);
+        float ry = vp.y - off;
+        for (size_t i = 0; i < n; ++i) {
+            const KnownHost& k = app.data.known_hosts[i];
+            Rect row(dlg.x, ry, dw, rowH);
+            if (row.b() > vp.y && row.y < vp.b()) {
+                bool hover = ui.mx >= row.x && ui.mx < row.r() && ui.my >= std::max(row.y, vp.y) &&
+                             ui.my < std::min(row.b(), vp.b());
+                if (hover)
+                    g.fillRect(row, t.hover);
+                g.fillRect(Rect(row.x, row.b() - 1.0f, row.w, 1.0f), t.hairline_soft);
+                float cellH = ts::BODY_MEDIUM.lh + 1.0f + ts::MONO_MICRO.lh;
+                float hy = row.y + (rowH - cellH) * 0.5f;
+                g.drawText(Rect(xHost, hy, hostW, ts::BODY_MEDIUM.lh), k.hostname, ts::BODY_MEDIUM, t.text,
+                           HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+                g.drawText(Rect(xHost, hy + ts::BODY_MEDIUM.lh + 1.0f, hostW, ts::MONO_MICRO.lh),
+                           "port " + std::to_string(k.port), ts::MONO_MICRO, t.muted, HAlign::Left, VAlign::Middle);
+                g.drawText(Rect(xKey, row.y, wKey, rowH), k.key_type, ts::MONO_MICRO, t.text_soft, HAlign::Left,
+                           VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+                std::string fp = ellipsizeMiddle(g, k.fingerprint_sha256, ts::MONO_MICRO, wFp);
+                g.drawText(Rect(xFp, row.y, wFp, rowH), fp, ts::MONO_MICRO, t.muted, HAlign::Left, VAlign::Middle,
+                           (unsigned)TextFlags::Ellipsis);
+                g.drawText(Rect(xAdded, row.y, wAdded, rowH), formatDate(k.added_at), ts::SMALL, t.muted, HAlign::Left,
+                           VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+                widgets::iconBtn(ui, "known-del-ask:" + k.id, Rect(xDel, row.y + (rowH - 28.0f) * 0.5f, 28.0f, 28.0f),
+                                 Icon::Trash, IconBtnKind::DangerGhost, t, 14.0f);
+            }
+            ry += rowH;
+        }
+        ui.scrollEnd();
+    }
+
+    // ---- Footer ----
+    if (deleting) {
+        Rect fr(dlg.x, footerY, dw, footerH);
+        fillRoundBottom(g, Rect(fr.x, fr.y + 1.0f, fr.w, fr.h - 1.0f), metrics::R_XL, t.danger_soft);
+        g.fillRect(Rect(fr.x, fr.y, fr.w, 1.0f), t.danger.withA(0.36f));
+        float innerY = fr.y + 1.0f + 12.0f;
+        float by = innerY + (delInnerH - 28.0f) * 0.5f;
+        float ty = innerY + (delInnerH - delTextH) * 0.5f;
+        float tx = dlg.x + 20.0f;
+        g.drawText(Rect(tx, ty, delTextW, ts::SMALL_MEDIUM.lh), delTitle, ts::SMALL_MEDIUM, t.danger_text, HAlign::Left,
+                   VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        g.drawText(Rect(tx, ty + ts::SMALL_MEDIUM.lh + 1.0f, delTextW, delSubH + 1.0f), delSub, ts::SMALL, t.text_soft,
+                   HAlign::Left, VAlign::Top, (unsigned)TextFlags::Wrap);
+        float rx = dlg.x + dw - 20.0f - delRemoveW;
+        widgets::btn(ui, "known-del-confirm", Rect(rx, by, delRemoveW, 28.0f), "Remove key", BtnKind::Danger, t, true,
+                     true, Icon::Trash, 14.0f);
+        widgets::btn(ui, "known-del-cancel", Rect(rx - 10.0f - delCancelW, by, delCancelW, 28.0f), "Cancel",
+                     BtnKind::Ghost, t, true);
+    } else {
+        g.fillRect(Rect(dlg.x, footerY, dw, 1.0f), t.hairline_soft);
+        float innerY = footerY + 1.0f + 12.0f;
+        float innerH = std::max(28.0f, footTextH);
+        float iconX = dlg.x + 20.0f;
+        drawIcon(g, Icon::ShieldCheck, Rect(iconX, innerY + (innerH - 15.0f) * 0.5f, 15.0f, 15.0f), t.muted);
+        g.drawText(Rect(footTextX, innerY, footTextW, innerH), footText, ts::SMALL, t.muted, HAlign::Left,
+                   VAlign::Middle, (unsigned)TextFlags::Wrap);
+        widgets::btn(ui, "overlay:close", Rect(dlg.x + dw - 20.0f - doneW, innerY, doneW, 28.0f), "Done",
+                     BtnKind::Secondary, t, true);
+    }
+
+    g.strokeRound(dlg, metrics::R_XL, t.overlay_border, 1.0f);
+}
+
+}  // namespace
+
+// ============================ Entry points ============================
+
+void paintKeychain(App& app, Ui& ui, const Palette& t, float w, float h) {
+    paintKeychainImpl(app, ui, t, w, h);
+}
+
+void paintKnownHosts(App& app, Ui& ui, const Palette& t, float w, float h) {
+    paintKnownHostsImpl(app, ui, t, w, h);
+}
+
+bool cmdKeychain(App& app, const std::string& id) {
+    KeychainState& kc = app.keychain;
+    if (id == "keychain:dialog")
+        return true;
+
+    if (id == "key-form:generate" || id == "key-form:import") {
+        kc.form = id == "key-form:generate" ? KeyForm::Generate : KeyForm::Import;
+        kc.name.clear();
+        kc.passphrase.clear();
+        kc.keyText.clear();
+        kc.importType = 0;
+        kc.nameError.clear();
+        kc.actionError.clear();
+        kc.confirmRemove = false;
+        return true;
+    }
+    if (id.rfind("key-import-type:", 0) == 0) {
+        int idx = 0;
+        try {
+            idx = std::stoi(id.substr(std::string("key-import-type:").size()));
+        } catch (...) {
+            idx = 0;
+        }
+        kc.importType = std::clamp(idx, 0, 1);
+        return true;
+    }
+    if (id == "key-form:cancel") {
+        kc.form = KeyForm::None;
+        kc.nameError.clear();
+        kc.actionError.clear();
+        kc.passphrase.clear();
+        kc.keyText.clear();
+        return true;
+    }
+    if (id == "keychain:submit-form" || id == "submit:keychain:name" || id == "submit:keychain:passphrase") {
+        if (kc.form != KeyForm::None)
+            keychainSubmitForm(app);
+        return true;
+    }
+    if (id.rfind("key-select:", 0) == 0) {
+        std::string keyId = id.substr(std::string("key-select:").size());
+        if (app.keyIndex(keyId) >= 0) {
+            kc.selected = keyId;
+            kc.form = KeyForm::None;
+            kc.nameError.clear();
+            kc.actionError.clear();
+            kc.confirmRemove = false;
+        }
+        return true;
+    }
+    if (id == "keychain:copy-fp") {
+        if (kc.selected) {
+            int i = app.keyIndex(*kc.selected);
+            if (i >= 0) {
+                clipWrite(app.data.keys[(size_t)i].fingerprint_sha256);
+                app.addToast(ToastKind::Success, "Fingerprint copied");
+            }
+        }
+        return true;
+    }
+    if (id == "keychain:copy-pub" || id == "keychain:copy-public") {
+        if (kc.selected) {
+            int i = app.keyIndex(*kc.selected);
+            if (i >= 0) {
+                clipWrite(app.data.keys[(size_t)i].public_key);
+                app.addToast(ToastKind::Success, "Public key copied");
+            }
+        }
+        return true;
+    }
+    if (id == "keychain:remove-ask") {
+        if (!kc.selected)
+            return true;
+        int i = app.keyIndex(*kc.selected);
+        if (i < 0)
+            return true;
+        const SshKey& key = app.data.keys[(size_t)i];
+        std::vector<std::string> labels = hostsUsingKey(app, key.id);
+        if (!labels.empty()) {
+            kc.confirmRemove = false;
+            app.addToast(ToastKind::Danger, usedByMessage(key.name, labels));
+        } else {
+            kc.confirmRemove = true;
+            kc.actionError.clear();
+        }
+        return true;
+    }
+    if (id == "keychain:remove-cancel") {
+        kc.confirmRemove = false;
+        return true;
+    }
+    if (id == "keychain:remove-confirm") {
+        if (!kc.selected) {
+            kc.confirmRemove = false;
+            return true;
+        }
+        int i = app.keyIndex(*kc.selected);
+        if (i < 0) {
+            kc.confirmRemove = false;
+            return true;
+        }
+        const SshKey& key = app.data.keys[(size_t)i];
+        std::vector<std::string> labels = hostsUsingKey(app, key.id);
+        if (!labels.empty()) {
+            kc.confirmRemove = false;
+            app.addToast(ToastKind::Danger, usedByMessage(key.name, labels));
+            return true;
+        }
+        app.data.keys.erase(app.data.keys.begin() + i);
+        kc.confirmRemove = false;
+        kc.form = KeyForm::None;
+        kc.nameError.clear();
+        kc.actionError.clear();
+        if (app.data.keys.empty())
+            kc.selected.reset();
+        else
+            kc.selected = app.data.keys[(size_t)std::min(i, (int)app.data.keys.size() - 1)].id;
+        app.addToast(ToastKind::Success, "Key removed");
+        return true;
+    }
+    return false;
+}
+
+bool cmdKnownHosts(App& app, const std::string& id) {
+    if (id == "known:dialog")
+        return true;
+    if (id.rfind("known-del-ask:", 0) == 0) {
+        std::string kid = id.substr(std::string("known-del-ask:").size());
+        if (app.knownIndex(kid) >= 0)
+            app.knownState.del = kid;
+        return true;
+    }
+    if (id == "known-del-cancel") {
+        app.knownState.del.reset();
+        return true;
+    }
+    if (id == "known-del-confirm") {
+        if (app.knownState.del) {
+            int i = app.knownIndex(*app.knownState.del);
+            app.knownState.del.reset();
+            if (i >= 0) {
+                app.data.known_hosts.erase(app.data.known_hosts.begin() + i);
+                app.addToast(ToastKind::Success, "Trusted key removed");
+            }
+        }
+        return true;
+    }
+    return false;
+}

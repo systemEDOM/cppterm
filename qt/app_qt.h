@@ -1,0 +1,412 @@
+// Reusable Qt 6 canvas / controller shared by the desktop front-end and the GUI self-test.
+// Renders the CppTerm immediate-mode UI through QPainter on either a raster QWidget or a
+// GPU-backed QOpenGLWidget, and maps native Qt input events onto App/Ui.
+#pragma once
+#include "app/app.h"
+#include "app/live.h"
+#include "common/platform.h"
+
+#include <QApplication>
+#include <QWidget>
+#include <QOpenGLWidget>
+#include <QPainter>
+#include <QVariantAnimation>
+#include <QEasingCurve>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QWheelEvent>
+#include <QInputMethodEvent>
+#include <QDir>
+#include <QFileInfo>
+#include <QImage>
+#include <QStringList>
+#include <chrono>
+#include <cmath>
+#include <memory>
+
+namespace cppterm::qt {
+
+inline const char* const SCENES[] = {"onboarding",
+                                     "onboarding-errors",
+                                     "locked",
+                                     "locked-error",
+                                     "workspace",
+                                     "empty-session",
+                                     "empty-hosts",
+                                     "split",
+                                     "sftp",
+                                     "sftp-empty",
+                                     "host-editor",
+                                     "host-editor-new",
+                                     "host-editor-errors",
+                                     "keychain",
+                                     "keychain-generate",
+                                     "known-host",
+                                     "known-host-confirm",
+                                     "host-key",
+                                     "host-key-mismatch",
+                                     "snippets",
+                                     "forwarding",
+                                     "import",
+                                     "import-file",
+                                     "import-preview",
+                                     "import-done",
+                                     "export-ready",
+                                     "export-plain",
+                                     "settings",
+                                     "forwarding-new",
+                                     "keychain-import",
+                                     "palette",
+                                     "palette-connect",
+                                     "light"};
+
+inline double monoNow() {
+    using namespace std::chrono;
+    static auto start = steady_clock::now();
+    return duration<double>(steady_clock::now() - start).count();
+}
+
+inline std::string findAssetsDir() {
+    QStringList candidates;
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << appDir + "/assets" << appDir + "/../assets" << appDir + "/../../assets" << appDir + "/../../../assets"
+               << QDir::currentPath() + "/assets";
+    for (const QString& c : candidates) {
+        if (QFileInfo::exists(c + "/fonts/Montserrat-Bold.ttf"))
+            return QDir(c).absolutePath().toStdString();
+    }
+    return "assets";
+}
+
+struct CanvasController {
+    App* app = nullptr;
+    Ui* ui = nullptr;
+    Gfx* gfx = nullptr;
+    QWidget* w = nullptr;
+    float mx = -10000.0f, my = -10000.0f;
+    bool leftDown = false;
+    Overlay prevOverlay = Overlay::None;
+    int prevToastCount = 0;
+    int overlayStarts = 0;
+    int toastStarts = 0;
+    int renderCount = 0;
+    std::unique_ptr<QVariantAnimation> overlayAnim;
+    std::unique_ptr<QVariantAnimation> toastAnim;
+
+    void init(App* a, Ui* u, Gfx* g, QWidget* widget) {
+        app = a;
+        ui = u;
+        gfx = g;
+        w = widget;
+        prevOverlay = app->overlay;
+        prevToastCount = (int)app->toasts.size();
+        overlayAnim = std::make_unique<QVariantAnimation>();
+        overlayAnim->setDuration(170);
+        overlayAnim->setStartValue(0.0);
+        overlayAnim->setEndValue(1.0);
+        overlayAnim->setEasingCurve(QEasingCurve::OutCubic);
+        QObject::connect(overlayAnim.get(), &QVariantAnimation::valueChanged, [this](const QVariant& v) {
+            ui->overlayAnim = (float)v.toDouble();
+            if (w)
+                w->update();
+        });
+        toastAnim = std::make_unique<QVariantAnimation>();
+        toastAnim->setDuration(200);
+        toastAnim->setStartValue(0.0);
+        toastAnim->setEndValue(1.0);
+        toastAnim->setEasingCurve(QEasingCurve::OutCubic);
+        QObject::connect(toastAnim.get(), &QVariantAnimation::valueChanged, [this](const QVariant& v) {
+            ui->toastAnim = (float)v.toDouble();
+            if (w)
+                w->update();
+        });
+    }
+
+    void startOverlayIn() {
+        ++overlayStarts;
+        ui->overlayAnim = 0.0f;
+        overlayAnim->stop();
+        overlayAnim->setStartValue(0.0);
+        overlayAnim->setEndValue(1.0);
+        overlayAnim->start();
+    }
+    void startToastIn() {
+        ++toastStarts;
+        ui->toastAnim = 0.0f;
+        toastAnim->stop();
+        toastAnim->setStartValue(0.0);
+        toastAnim->setEndValue(1.0);
+        toastAnim->start();
+    }
+
+    void syncTransitions() {
+        if (app->overlay != prevOverlay) {
+            if (app->overlay != Overlay::None)
+                startOverlayIn();
+            else {
+                overlayAnim->stop();
+                ui->overlayAnim = 1.0f;
+            }
+            prevOverlay = app->overlay;
+        }
+        int tc = (int)app->toasts.size();
+        if (tc > prevToastCount)
+            startToastIn();
+        else if (tc == 0) {
+            toastAnim->stop();
+            ui->toastAnim = 1.0f;
+        }
+        prevToastCount = tc;
+    }
+
+    void afterUserAction() {
+        syncTransitions();
+        if (w)
+            w->update();
+    }
+
+    void render(QPainter& p, int logicalW, int logicalH) {
+        if (logicalW <= 0 || logicalH <= 0)
+            return;
+        ++renderCount;
+        gfx->beginFrameQt(&p, logicalW, logicalH, 1.0f);
+        ui->beginFrame(*gfx, app->colors(), mx, my);
+        app->paint(*ui);
+        ui->endFrame();
+        gfx->endFrameQt();
+    }
+
+    void tick() {
+        bool changed = app->tick(monoNow());
+        syncTransitions();
+        updateCursor();
+        if (changed && w)
+            w->update();
+    }
+
+    // Native text cursor over focusable inputs; arrow everywhere else.
+    void updateCursor() {
+        if (!w)
+            return;
+        Qt::CursorShape shape = Qt::ArrowCursor;
+        for (auto it = ui->prevHits.rbegin(); it != ui->prevHits.rend(); ++it) {
+            if (it->rect.contains(mx, my)) {
+                if (it->focusable)
+                    shape = Qt::IBeamCursor;
+                break;
+            }
+        }
+        if (w->cursor().shape() != shape)
+            w->setCursor(shape);
+    }
+
+    void mouseMove(QMouseEvent* e) {
+        mx = (float)e->position().x();
+        my = (float)e->position().y();
+        std::string oldHot = ui->hot;
+        ui->mouseMove(mx, my);
+        updateCursor();
+        if (ui->hot != oldHot || leftDown)
+            w->update();
+    }
+    void mousePress(QMouseEvent* e, QWidget* widget) {
+        widget->setFocus(Qt::MouseFocusReason);
+        if (e->button() != Qt::LeftButton)
+            return;
+        mx = (float)e->position().x();
+        my = (float)e->position().y();
+        leftDown = true;
+        ui->mouseMove(mx, my);
+        ui->mouseDown(mx, my);
+        app->onMouseDown(mx, my);
+        w->update();
+    }
+    void mouseRelease(QMouseEvent* e) {
+        if (e->button() != Qt::LeftButton)
+            return;
+        mx = (float)e->position().x();
+        my = (float)e->position().y();
+        leftDown = false;
+        std::string clicked;
+        ui->mouseUp(mx, my, clicked);
+        app->onMouseUp(mx, my);
+        if (!clicked.empty())
+            app->dispatch(clicked);
+        afterUserAction();
+    }
+    void wheel(QWheelEvent* e) {
+        mx = (float)e->position().x();
+        my = (float)e->position().y();
+        ui->mouseMove(mx, my);
+        float delta = (float)e->angleDelta().y() / 120.0f * 56.0f;
+        bool changed = ui->onWheel(delta);
+        if (!changed)
+            changed = app->onWheel(delta);
+        if (changed)
+            w->update();
+    }
+    void keyPress(QKeyEvent* e) {
+        const Qt::KeyboardModifiers mods = e->modifiers();
+        bool ctrl = (mods & (Qt::ControlModifier | Qt::MetaModifier)) != 0;
+        bool shift = (mods & Qt::ShiftModifier) != 0;
+        bool alt = (mods & Qt::AltModifier) != 0;
+        // AltGr arrives as Ctrl+Alt on Windows; if it produces printable text, treat it as typing.
+        const QString text = e->text();
+        const bool printable = !text.isEmpty() && text.at(0).isPrint();
+        const bool altGr = ctrl && alt && printable;
+        int key = e->key();
+        if (key == Qt::Key_Enter)
+            key = Qt::Key_Return;
+        else if (key == Qt::Key_Backtab)
+            key = Qt::Key_Tab;
+        const bool cmd = ctrl && !altGr;
+        const std::string focus = ui->focus;
+
+        // Clipboard / editing shortcuts for focused text inputs.
+        if (ui->focusedInput()) {
+            if (cmd && key == Qt::Key_V) {
+                std::string clip = platform::clipboardRead();
+                if (!clip.empty())
+                    ui->insertFocused(clip);
+                afterUserAction();
+                return;
+            }
+            if (cmd &&
+                (key == Qt::Key_C || key == Qt::Key_X || key == Qt::Key_A || key == Qt::Key_Z || key == Qt::Key_Y)) {
+                return;  // no text selection model in these small fields; swallow instead of typing control chars
+            }
+            if (!cmd && !alt && (key == Qt::Key_Backspace)) {
+                ui->backspaceFocused();
+                afterUserAction();
+                return;
+            }
+            if (!cmd && !alt && (key == Qt::Key_Delete)) {
+                ui->deleteFocused();
+                afterUserAction();
+                return;
+            }
+        }
+
+        if (printable && !cmd && !alt) {
+            QByteArray u8 = text.toUtf8();
+            std::string s(u8.data(), (size_t)u8.size());
+            if (ui->focusedInput())
+                ui->insertFocused(s);
+            else
+                app->onText(s);
+            afterUserAction();
+            return;
+        }
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            if (!focus.empty() && focus.rfind("terminal:", 0) != 0)
+                app->dispatch("submit:" + focus);
+            else
+                app->onKey(Qt::Key_Return, ctrl, shift, alt);
+            afterUserAction();
+            return;
+        }
+        if (key == Qt::Key_Escape) {
+            if (app->updater.restartConfirm) {
+                app->updater.restartConfirm = false;
+                app->updater.pendingSessions = 0;
+            } else if (app->overlay != Overlay::None) {
+                app->closeOverlay();
+                ui->focus.clear();
+            } else if (!focus.empty() && focus.rfind("terminal:", 0) != 0)
+                ui->focus.clear();
+            else
+                app->onKey(Qt::Key_Escape, ctrl, shift, alt);
+            afterUserAction();
+            return;
+        }
+        if (app->onKey(key, ctrl, shift, alt))
+            afterUserAction();
+    }
+    void inputMethod(QInputMethodEvent* e) {
+        if (e->commitString().isEmpty())
+            return;
+        QByteArray u8 = e->commitString().toUtf8();
+        std::string s(u8.data(), (size_t)u8.size());
+        if (ui->focusedInput())
+            ui->insertFocused(s);
+        else
+            app->onText(s);
+        afterUserAction();
+    }
+};
+
+#define CPPTERM_CANVAS_EVENTS(CanvasType)                  \
+    void mouseMoveEvent(QMouseEvent* e) override {         \
+        ctl.mouseMove(e);                                  \
+    }                                                      \
+    void mousePressEvent(QMouseEvent* e) override {        \
+        ctl.mousePress(e, this);                           \
+    }                                                      \
+    void mouseReleaseEvent(QMouseEvent* e) override {      \
+        ctl.mouseRelease(e);                               \
+    }                                                      \
+    void wheelEvent(QWheelEvent* e) override {             \
+        ctl.wheel(e);                                      \
+    }                                                      \
+    void keyPressEvent(QKeyEvent* e) override {            \
+        ctl.keyPress(e);                                   \
+    }                                                      \
+    void inputMethodEvent(QInputMethodEvent* e) override { \
+        ctl.inputMethod(e);                                \
+    }                                                      \
+    void focusInEvent(QFocusEvent* e) override {           \
+        QWidget::focusInEvent(e);                          \
+        update();                                          \
+    }                                                      \
+    void focusOutEvent(QFocusEvent* e) override {          \
+        QWidget::focusOutEvent(e);                         \
+        update();                                          \
+    }
+
+class RasterCanvas : public QWidget {
+public:
+    CanvasController ctl;
+    RasterCanvas(App& app, Ui& ui, Gfx& gfx) {
+        setWindowTitle("CppTerm");
+        setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_InputMethodEnabled, true);
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setMinimumSize(960, 600);
+        resize(1280, 800);
+        ctl.init(&app, &ui, &gfx, this);
+    }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        ctl.render(p, width(), height());
+    }
+    QImage grabFrame() { return grab().toImage(); }
+    CPPTERM_CANVAS_EVENTS(RasterCanvas)
+};
+
+class GlCanvas : public QOpenGLWidget {
+public:
+    CanvasController ctl;
+    bool presented = false;  // true once the compositor actually swapped a frame
+    GlCanvas(App& app, Ui& ui, Gfx& gfx) {
+        setWindowTitle("CppTerm");
+        setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_InputMethodEnabled, true);
+        setMinimumSize(960, 600);
+        resize(1280, 800);
+        ctl.init(&app, &ui, &gfx, this);
+        QObject::connect(this, &QOpenGLWidget::frameSwapped, this, [this]() { presented = true; });
+    }
+    void paintGL() override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
+        ctl.render(p, width(), height());
+    }
+    QImage grabFrame() { return grabFramebuffer(); }
+    CPPTERM_CANVAS_EVENTS(GlCanvas)
+};
+#undef CPPTERM_CANVAS_EVENTS
+
+}  // namespace cppterm::qt

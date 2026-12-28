@@ -1,0 +1,930 @@
+#include "app/app.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
+    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
+}
+
+bool hostOpen(const App& app, const std::string& hostId, bool& connected, bool& connecting) {
+    bool open = false;
+    connected = false;
+    connecting = false;
+    for (auto& t : app.tabs) {
+        if (t.profile.host_id && *t.profile.host_id == hostId) {
+            open = true;
+            if (t.status == ConnStatus::Connected)
+                connected = true;
+            if (t.status == ConnStatus::Connecting || t.status == ConnStatus::WaitingHostKey)
+                connecting = true;
+        }
+    }
+    return open;
+}
+
+Color statusColor(const Palette& t, ConnStatus s) {
+    switch (s) {
+        case ConnStatus::Connected:
+            return t.success;
+        case ConnStatus::Connecting:
+        case ConnStatus::WaitingHostKey:
+            return t.accent;
+        case ConnStatus::Disconnected:
+            return t.muted;
+        case ConnStatus::Failed:
+            return t.danger;
+    }
+    return t.muted;
+}
+
+std::string paneStatusWord(ConnStatus s) {
+    switch (s) {
+        case ConnStatus::Connected:
+            return "Connected";
+        case ConnStatus::Connecting:
+            return "Connecting";
+        case ConnStatus::WaitingHostKey:
+            return "Host key";
+        case ConnStatus::Disconnected:
+            return "Disconnected";
+        case ConnStatus::Failed:
+            return "Failed";
+    }
+    return "";
+}
+
+std::string statusBarWord(ConnStatus s) {
+    switch (s) {
+        case ConnStatus::Connected:
+            return "Connected";
+        case ConnStatus::Connecting:
+            return "Connecting…";
+        case ConnStatus::WaitingHostKey:
+            return "Waiting for host key…";
+        case ConnStatus::Disconnected:
+            return "Disconnected";
+        case ConnStatus::Failed:
+            return "Connection failed";
+    }
+    return "";
+}
+
+void paintSidebar(App& app, Ui& ui, const Palette& t, float w, float h) {
+    Gfx& g = *ui.g;
+    Palette tsb = t.sidebar();
+    const float W = metrics::SIDEBAR_W;
+    g.fillRect(Rect(0, 0, W, h), tsb.bg);
+    g.fillRect(Rect(W - 1.0f, 0, 1.0f, h), tsb.hairline);
+
+    // Header (54)
+    drawBrandMark(g, Rect(14.0f, 13.0f, 28.0f, 28.0f), Color::hex(0xFFFFFF), brandAzureBright());
+    float brandW = g.drawTextAt(50.0f, 16.0f, "CppTerm", ts::BRAND, tsb.text);
+    g.drawText(Rect(50.0f + brandW + 5.0f, 19.0f, 90.0f, ts::LABEL.lh), "by OmSoft", ts::LABEL, tsb.muted, HAlign::Left,
+               VAlign::Middle);
+    widgets::iconBtn(ui, "collapse-sidebar", Rect(W - 8.0f - 30.0f, 12.0f, 30.0f, 30.0f), Icon::PanelLeft,
+                     IconBtnKind::Ghost, tsb, 17.0f);
+
+    // Search trigger (36)
+    {
+        Rect r(14.0f, 54.0f, W - 28.0f, 36.0f);
+        bool hover = ui.isHot("search-trigger"), press = ui.isActive("search-trigger");
+        g.fillRound(r, metrics::R_SM, press ? tsb.press : hover ? tsb.raised : tsb.input_bg);
+        g.strokeRound(r, metrics::R_SM, tsb.hairline, 1.0f);
+        drawIcon(g, Icon::Search, Rect(r.x + 10.0f, r.cy() - 7.5f, 15.0f, 15.0f), tsb.muted);
+        g.drawText(Rect(r.x + 33.0f, r.y, r.w - 33.0f - 68.0f, r.h), "Search or connect…", ts::BODY, tsb.faint,
+                   HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        float kw = widgets::kbdWidth(g, "Ctrl K");
+        widgets::drawKbd(g, r.r() - 10.0f - kw, r.cy() - 10.0f, "Ctrl K", tsb);
+        ui.hit("search-trigger", r);
+    }
+
+    // Hosts header
+    float y = 100.0f;
+    {
+        std::string label = "Hosts · " + std::to_string(app.data.hosts.size());
+        g.drawText(Rect(14.0f, y, 160.0f, 28.0f), label, ts::LABEL, tsb.muted, HAlign::Left, VAlign::Middle);
+        if (!app.data.hosts.empty()) {
+            float bw = widgets::btnWidth(ui, "New host", true, true);
+            widgets::btn(ui, "new-host", Rect(W - 10.0f - bw, y, bw, 28.0f), "New host", BtnKind::Primary, tsb, true,
+                         true, Icon::Plus, 14.0f);
+        }
+        y += 36.0f;
+    }
+
+    // Filter chips (only when hosts exist)
+    if (!app.data.hosts.empty()) {
+        struct ChipDef {
+            std::string id, label;
+            bool selected;
+        };
+        std::vector<ChipDef> chips;
+        chips.push_back({"filter:all", "All", app.sidebarFilter.kind == SidebarFilter::All});
+        chips.push_back({"filter:fav", "Favorites", app.sidebarFilter.kind == SidebarFilter::Favorites});
+        for (auto& gr : app.data.groups)
+            chips.push_back({"filter:g:" + gr.id, gr.name,
+                             app.sidebarFilter.kind == SidebarFilter::Group && app.sidebarFilter.groupId == gr.id});
+        float cx = 14.0f, cy = y;
+        const float gapX = 6.0f, gapY = 6.0f, maxX = W - 14.0f;
+        for (auto& c : chips) {
+            float cw = widgets::chipWidth(ui, c.label);
+            if (cx + cw > maxX && cx > 14.0f) {
+                cx = 14.0f;
+                cy += 24.0f + gapY;
+            }
+            widgets::filterChip(ui, c.id, cx, cy, c.label, c.selected, tsb);
+            cx += cw + gapX;
+            if (cx > maxX) {
+                cx = 14.0f;
+                cy += 24.0f + gapY;
+            }
+        }
+        y = cy + 24.0f + 10.0f;
+    }
+
+    // Tools footer geometry (bottom)
+    float toolsTop = h - 45.0f;
+    g.fillRect(Rect(0, toolsTop, W - 1.0f, 1.0f), tsb.hairline);
+
+    // Host list viewport
+    Rect view(0, y, W - 1.0f, std::max(0.0f, toolsTop - y));
+    auto matches = [&](const Host& host) {
+        switch (app.sidebarFilter.kind) {
+            case SidebarFilter::All:
+                return true;
+            case SidebarFilter::Favorites:
+                return host.favorite;
+            case SidebarFilter::Group:
+                return host.group_id && *host.group_id == app.sidebarFilter.groupId;
+        }
+        return true;
+    };
+
+    if (app.data.hosts.empty()) {
+        // Empty hosts state
+        float cx = W * 0.5f;
+        float yy = view.y + 28.0f;
+        Rect tile(cx - 22.0f, yy, 44.0f, 44.0f);
+        g.fillRound(tile, metrics::R_LG, tsb.raised);
+        g.strokeRound(tile, metrics::R_LG, tsb.hairline, 1.0f);
+        drawIcon(g, Icon::Server, Rect(tile.cx() - 11.0f, tile.cy() - 11.0f, 22.0f, 22.0f), tsb.muted);
+        yy += 44.0f + 8.0f;
+        g.drawText(Rect(14.0f, yy, W - 28.0f, 19.0f), "No hosts yet", ts::BODY_MEDIUM, tsb.text_soft, HAlign::Center,
+                   VAlign::Middle);
+        yy += 19.0f + 8.0f;
+        std::string sub = "Add a host, or import an export to fill your sidebar.";
+        float sh = wrapH(g, sub, ts::SMALL, W - 28.0f);
+        g.drawText(Rect(14.0f, yy, W - 28.0f, sh + 1.0f), sub, ts::SMALL, tsb.muted, HAlign::Center, VAlign::Top,
+                   (unsigned)TextFlags::Wrap);
+        yy += sh + 8.0f + 2.0f;
+        float bw = widgets::btnWidth(ui, "Add host", true, true);
+        widgets::btn(ui, "empty-add-host", Rect(cx - bw * 0.5f, yy, bw, 28.0f), "Add host", BtnKind::Primary, tsb, true,
+                     true, Icon::Plus, 14.0f);
+        return;
+    }
+
+    // Build flat list of draw items to measure total height for scrolling.
+    struct Item {
+        int kind;
+        const Host* host;
+        std::string text;
+        int count;
+    };
+    std::vector<Item> items;
+    int shown = 0;
+    for (auto& gr : app.data.groups) {
+        std::vector<const Host*> hs;
+        for (auto& host : app.data.hosts)
+            if (host.group_id && *host.group_id == gr.id && matches(host))
+                hs.push_back(&host);
+        if (hs.empty())
+            continue;
+        items.push_back({0, nullptr, gr.name, (int)hs.size()});
+        for (auto* host : hs) {
+            items.push_back({1, host, "", 0});
+            ++shown;
+        }
+    }
+    {
+        std::vector<const Host*> hs;
+        for (auto& host : app.data.hosts)
+            if (!host.group_id && matches(host))
+                hs.push_back(&host);
+        if (!hs.empty()) {
+            items.push_back({0, nullptr, "Ungrouped", (int)hs.size()});
+            for (auto* host : hs) {
+                items.push_back({1, host, "", 0});
+                ++shown;
+            }
+        }
+    }
+    if (shown == 0) {
+        float yy = view.y + 26.0f;
+        g.drawText(Rect(14.0f, yy, W - 28.0f, 19.0f), "Nothing here yet", ts::BODY_MEDIUM, tsb.text_soft,
+                   HAlign::Center, VAlign::Middle);
+        yy += 19.0f + 8.0f;
+        g.drawText(Rect(14.0f, yy, W - 28.0f, 17.0f), "No hosts match this filter.", ts::SMALL, tsb.muted,
+                   HAlign::Center, VAlign::Middle);
+        yy += 17.0f + 8.0f;
+        float bw = widgets::btnWidth(ui, "Show all hosts", true, false);
+        widgets::btn(ui, "filter:all", Rect((W - bw) * 0.5f, yy, bw, 28.0f), "Show all hosts", BtnKind::Subtle, tsb,
+                     true, true);
+        return;
+    }
+    // total height with padding 8, gap 2
+    float contentH = 16.0f;
+    for (size_t i = 0; i < items.size(); ++i) {
+        contentH += items[i].kind == 0 ? 31.0f : 52.0f;
+        if (i + 1 < items.size())
+            contentH += 2.0f;
+    }
+    float off = ui.scrollBegin("sidebar-hosts", view, contentH);
+    float x = 8.0f, wInner = W - 1.0f - 16.0f;
+    float rowY = view.y + 8.0f - off;
+    for (size_t i = 0; i < items.size(); ++i) {
+        auto& it = items[i];
+        if (it.kind == 0) {
+            Rect hr(x, rowY + 10.0f, wInner, 17.0f);
+            g.drawText(Rect(hr.x + 2.0f, hr.y, wInner - 40.0f, 17.0f), it.text, ts::SMALL_MEDIUM, tsb.muted,
+                       HAlign::Left, VAlign::Middle);
+            std::string cnt = std::to_string(it.count);
+            g.drawText(Rect(hr.x + wInner - 50.0f, hr.y, 50.0f, 17.0f), cnt, ts::MONO_MICRO, tsb.faint, HAlign::Right,
+                       VAlign::Middle);
+            rowY += 31.0f + 2.0f;
+            continue;
+        }
+        const Host& host = *it.host;
+        Rect r(x, rowY, wInner, 52.0f);
+        bool conn = false, connct = false;
+        bool open = hostOpen(app, host.id, conn, connct);
+        Tab* ft = app.focusedTab();
+        bool focusedHere = ft && ft->profile.host_id && *ft->profile.host_id == host.id;
+        std::string rowId = "host-row:" + host.id;
+        bool hover = ui.isHot(rowId);
+        Color fill = Color::transparent(), border = Color::transparent();
+        if (focusedHere) {
+            fill = tsb.accent_soft;
+            border = tsb.accent_line;
+            if (hover)
+                fill = tsb.accent.withA(0.18f);
+        } else if (open) {
+            fill = tsb.raised;
+            if (hover)
+                fill = tsb.hover;
+        } else if (hover)
+            fill = tsb.hover;
+        if (fill.a > 0)
+            g.fillRound(r, metrics::R_MD, fill);
+        if (border.a > 0)
+            g.strokeRound(r, metrics::R_MD, border, 1.0f);
+        if (focusedHere)
+            g.fillRound(Rect(r.x, r.y + 9.0f, 2.0f, r.h - 18.0f), 1.0f, tsb.accent);
+        // status dot
+        float dcx = r.x + 6.0f + 6.0f, dcy = r.cy();
+        if (conn)
+            g.fillCircle(dcx, dcy, 4.0f, tsb.success);
+        else if (connct)
+            g.fillCircle(dcx, dcy, 4.0f, tsb.accent);
+        else {
+            g.fillCircle(dcx, dcy, 4.0f, tsb.bg);
+            g.strokeCircle(dcx, dcy, 3.25f, tsb.faint, 1.5f);
+        }
+        // text
+        float tx = r.x + 6.0f + 12.0f + 8.0f;
+        float textW = r.w - (tx - r.x) - 60.0f;
+        g.drawText(Rect(tx, r.y + 8.0f, textW, ts::BODY_MEDIUM.lh), host.label, ts::BODY_MEDIUM, tsb.text, HAlign::Left,
+                   VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        g.drawText(Rect(tx, r.y + 27.0f, textW, ts::MONO_MICRO.lh), hostTarget(host.hostname, host.port, host.username),
+                   ts::MONO_MICRO, tsb.muted, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        // star / edit buttons
+        Rect starR(r.r() - 4.0f - 26.0f - 26.0f, r.cy() - 13.0f, 26.0f, 26.0f);
+        Rect editR(r.r() - 4.0f - 26.0f, r.cy() - 13.0f, 26.0f, 26.0f);
+        widgets::iconBtn(ui, "host-star:" + host.id, starR, host.favorite ? Icon::StarFill : Icon::Star,
+                         IconBtnKind::Ghost, tsb, 15.0f);
+        if (host.favorite)
+            drawIcon(g, Icon::StarFill, Rect(starR.x + 5.5f, starR.y + 5.5f, 15.0f, 15.0f), tsb.accent_text);
+        widgets::iconBtn(ui, "host-edit:" + host.id, editR, Icon::Pencil, IconBtnKind::Ghost, tsb, 13.0f);
+        ui.hit(rowId, r);
+        // Re-register star/edit hits above row hit so they take precedence.
+        ui.hit("host-star:" + host.id, starR);
+        ui.hit("host-edit:" + host.id, editR);
+        rowY += 52.0f + 2.0f;
+    }
+    ui.scrollEnd();
+
+    // Tools footer
+    {
+        Icon icons[6] = {Icon::Key, Icon::ShieldCheck, Icon::Snippets, Icon::Forward, Icon::Transfer, Icon::Sliders};
+        const char* ids[6] = {"tool-keys",     "tool-known-hosts", "tool-snippets",
+                              "tool-forwards", "tool-transfer",    "tool-settings"};
+        float gap = (W - 20.0f - 6.0f * 30.0f) / 5.0f;
+        for (int i = 0; i < 6; ++i) {
+            bool active = false;
+            switch (app.overlay) {
+                case Overlay::Keychain:
+                    active = i == 0;
+                    break;
+                case Overlay::KnownHosts:
+                    active = i == 1;
+                    break;
+                case Overlay::Snippets:
+                    active = i == 2;
+                    break;
+                case Overlay::Forwarding:
+                    active = i == 3;
+                    break;
+                case Overlay::ImportExport:
+                    active = i == 4;
+                    break;
+                case Overlay::Settings:
+                    active = i == 5;
+                    break;
+                default:
+                    break;
+            }
+            Rect r(10.0f + i * (30.0f + gap), toolsTop + 7.0f, 30.0f, 30.0f);
+            widgets::iconBtn(ui, ids[i], r, icons[i], active ? IconBtnKind::Active : IconBtnKind::Ghost, tsb, 17.0f);
+        }
+    }
+}
+
+struct TabChipLayout {
+    int tabId;
+    Rect outer, chip, inner, close;
+    float labelW;
+};
+
+std::vector<TabChipLayout> tabChipLayouts(App& app, Ui& ui, float startX, float rightLimit) {
+    std::vector<TabChipLayout> out;
+    float x = startX;
+    for (auto& tb : app.tabs) {
+        float textW = ui.g->textWidth(tb.profile.label, ts::BODY_MEDIUM);
+        textW = std::min(textW, 150.0f);
+        bool isSplit = app.splitTab && *app.splitTab == tb.id;
+        float splitW = isSplit ? 12.0f + 5.0f : 0.0f;
+        float w = 9.0f + 7.0f + 7.0f + textW + 5.0f + splitW + 24.0f + 4.0f;
+        if (x + w > rightLimit - 180.0f && x > startX)
+            break;
+        TabChipLayout l;
+        l.tabId = tb.id;
+        l.outer = Rect(x, 5.0f, w, 34.0f);
+        l.chip = Rect(x, 5.0f, w, 34.0f);
+        l.inner = Rect(x, 5.0f, w, 32.0f);
+        l.close = Rect(x + w - 4.0f - 24.0f, 10.0f, 24.0f, 24.0f);
+        l.labelW = textW;
+        out.push_back(l);
+        x += w + 4.0f;
+    }
+    return out;
+}
+
+void paintTabStrip(App& app, Ui& ui, const Palette& t, float mainX, float mainW) {
+    Gfx& g = *ui.g;
+    g.fillRect(Rect(mainX, 0, mainW, metrics::TAB_STRIP_H), t.bg);
+    g.fillRect(Rect(mainX, metrics::TAB_STRIP_H - 1.0f, mainW, 1.0f), t.hairline);
+    float x = mainX + 8.0f;
+    if (app.sidebarCollapsed) {
+        widgets::iconBtn(ui, "expand-sidebar", Rect(mainX + 8.0f, 7.0f, 30.0f, 30.0f), Icon::PanelLeft,
+                         IconBtnKind::Ghost, t, 17.0f);
+        x = mainX + 42.0f;
+    }
+    if (app.tabs.empty()) {
+        g.drawText(Rect(x, 0, 140.0f, 44.0f), "No open sessions", ts::SMALL, t.muted, HAlign::Left, VAlign::Middle);
+    }
+    int activeChip = (app.focusPane == 1 && app.splitTab) ? *app.splitTab : app.activeTab.value_or(-1);
+    auto chips = tabChipLayouts(app, ui, x, mainX + mainW);
+    for (auto& l : chips) {
+        Tab* tb = app.tabById(l.tabId);
+        if (!tb)
+            continue;
+        bool active = l.tabId == activeChip;
+        std::string tabHit = "tab:" + std::to_string(l.tabId);
+        std::string closeHit = "tab-close:" + std::to_string(l.tabId);
+        Color fill = active ? t.panel : Color::transparent();
+        if (!active) {
+            if (ui.isHot(tabHit) || ui.isHot(closeHit))
+                fill = t.panel;
+            if (ui.isActive(tabHit))
+                fill = t.hover;
+        }
+        if (fill.a > 0)
+            g.fillRound(l.outer, metrics::R_SM, fill);
+        if (active)
+            g.fillRound(Rect(l.outer.x, l.outer.y + l.outer.h - 2.0f, l.outer.w, 2.0f), 1.0f, t.accent);
+        float cx = l.outer.x + 9.0f;
+        g.fillCircle(cx + 3.5f, 22.0f, 3.5f, statusColor(t, tb->status));
+        cx += 7.0f + 7.0f;
+        g.drawText(Rect(cx, 5.0f, l.labelW + 2.0f, 32.0f), tb->profile.label, ts::BODY_MEDIUM,
+                   active ? t.text : t.muted, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        cx += l.labelW + 5.0f;
+        if (app.splitTab && *app.splitTab == l.tabId) {
+            drawIcon(g, Icon::PanelRight, Rect(cx, 15.5f, 12.0f, 12.0f), active ? t.accent_text : t.muted);
+            cx += 17.0f;
+        }
+        widgets::iconBtn(ui, closeHit, l.close, Icon::X, IconBtnKind::Ghost, t, 12.0f);
+        ui.hit(tabHit, Rect(l.outer.x, l.outer.y, l.outer.w - 28.0f, l.outer.h));
+        ui.hit(closeHit, l.close);
+    }
+    // Right action group
+    float end = mainX + mainW - 10.0f;
+    float by = 8.0f;
+    bool hasTabs = !app.tabs.empty();
+    bool filesOpen = app.filesDock || app.view == MainView::Sftp;
+    {
+        float bw = widgets::btnWidth(ui, "Split", true, true);
+        Rect r(end - bw, by, bw, 28.0f);
+        BtnKind kind = (app.splitTab || app.filesDock) ? BtnKind::Active : hasTabs ? BtnKind::Subtle : BtnKind::Subtle;
+        widgets::btn(ui, "split-action", r, "Split", kind, t, true, hasTabs, Icon::PanelRight, 14.0f);
+        end = r.x - 4.0f;
+    }
+    {
+        float bw = widgets::btnWidth(ui, "Files", true, true);
+        Rect r(end - bw, by, bw, 28.0f);
+        BtnKind kind = filesOpen ? BtnKind::Active : hasTabs ? BtnKind::Subtle : BtnKind::Subtle;
+        widgets::btn(ui, "files-action", r, "Files", kind, t, true, hasTabs, Icon::Folder, 14.0f);
+        end = r.x - 8.0f;
+    }
+    g.fillRect(Rect(end - 1.0f, 13.0f, 1.0f, 18.0f), t.hairline_soft);
+    end -= 8.0f;
+    widgets::iconBtn(ui, "quick-connect", Rect(end - 30.0f, 7.0f, 30.0f, 30.0f), Icon::Plus, IconBtnKind::Ghost, t,
+                     17.0f);
+}
+
+void paintEmptyStates(App& app, Ui& ui, const Palette& t, Rect area) {
+    Gfx& g = *ui.g;
+    g.fillRect(area, t.bg);
+    bool noHosts = app.data.hosts.empty();
+    // Measure total height
+    float bodyW = std::min(440.0f, area.w - 64.0f);
+    std::string title = noHosts ? "Add your first host" : "No open session";
+    std::string body = noHosts ? "No hosts yet. Add one by hand, or import an export from another CppTerm device. "
+                                 "Everything stays in your local vault."
+                               : "Choose a host from the sidebar, or search with Ctrl K. Sessions open in tabs and "
+                                 "keep running while you switch.";
+    float bodyH = wrapH(g, body, ts::BODY, bodyW);
+    float tile = 64.0f;
+    float totalH = tile + 10.0f + ts::H1.lh + 6.0f + bodyH + 10.0f + 32.0f + 7.0f + 20.0f;
+    std::vector<Host*> favs;
+    for (auto& hh : app.data.hosts)
+        if (hh.favorite)
+            favs.push_back(&hh);
+    if (!noHosts && !favs.empty())
+        totalH += 16.0f + 17.0f + 8.0f + 28.0f;
+    float cx = area.cx();
+    float y = area.y + std::max(16.0f, (area.h - totalH) * 0.5f);
+    Rect tileR(cx - 32.0f, y, 64.0f, 64.0f);
+    g.fillRound(tileR, 18.0f, t.panel);
+    g.strokeRound(tileR, 18.0f, t.hairline, 1.0f);
+    drawIcon(g, noHosts ? Icon::Server : Icon::Terminal, Rect(cx - 14.0f, y + 18.0f, 28.0f, 28.0f),
+             noHosts ? t.accent_text : t.accent_text);
+    y += tile + 10.0f;
+    g.drawText(Rect(area.x + 24.0f, y, area.w - 48.0f, ts::H1.lh), title, ts::H1, t.text, HAlign::Center,
+               VAlign::Middle);
+    y += ts::H1.lh + 6.0f;
+    g.drawText(Rect(cx - bodyW * 0.5f, y, bodyW, bodyH + 2.0f), body, ts::BODY, t.text_soft, HAlign::Center,
+               VAlign::Top, (unsigned)TextFlags::Wrap);
+    y += bodyH + 10.0f;
+    if (noHosts) {
+        float w1 = widgets::btnWidth(ui, "Add your first host", false, true);
+        float w2 = widgets::btnWidth(ui, "Import an export", false, true);
+        float totalW = w1 + 8.0f + w2;
+        float sx = cx - totalW * 0.5f;
+        widgets::btn(ui, "empty-add-host", Rect(sx, y, w1, 32.0f), "Add your first host", BtnKind::Primary, t, false,
+                     true, Icon::Plus, 15.0f);
+        widgets::btn(ui, "empty-import", Rect(sx + w1 + 8.0f, y, w2, 32.0f), "Import an export", BtnKind::Secondary, t,
+                     false, true, Icon::Transfer, 15.0f);
+        y += 32.0f + 7.0f;
+        std::string hint = "creates a host from anywhere";
+        float kw = widgets::kbdWidth(g, "Ctrl Shift N");
+        float tw = g.textWidth(hint, ts::SMALL);
+        float total = kw + 7.0f + tw;
+        float hx = cx - total * 0.5f;
+        widgets::drawKbd(g, hx, y, "Ctrl Shift N", t);
+        g.drawText(Rect(hx + kw + 7.0f, y, tw + 2.0f, 20.0f), hint, ts::SMALL, t.muted, HAlign::Left, VAlign::Middle);
+    } else {
+        float w1 = widgets::btnWidth(ui, "Quick connect", false, true);
+        float w2 = widgets::btnWidth(ui, "New host", false, true);
+        float totalW = w1 + 8.0f + w2;
+        float sx = cx - totalW * 0.5f;
+        widgets::btn(ui, "empty-quick-connect", Rect(sx, y, w1, 32.0f), "Quick connect", BtnKind::Primary, t, false,
+                     true, Icon::Bolt, 15.0f);
+        widgets::btn(ui, "empty-new-host", Rect(sx + w1 + 8.0f, y, w2, 32.0f), "New host", BtnKind::Secondary, t, false,
+                     true, Icon::Plus, 15.0f);
+        y += 32.0f;
+        if (!favs.empty()) {
+            y += 16.0f;
+            // Wrap favorite pills centered, max width 520.
+            float maxW = std::min(520.0f, area.w - 64.0f);
+            std::vector<std::pair<Host*, float>> pills;
+            float rowW = 0.0f;
+            float labelW = g.textWidth("Favorites", ts::LABEL);
+            float curW = labelW + 8.0f;
+            float lineW = curW;
+            // simple single/two-line layout: compute row widths including pills
+            struct Row {
+                std::vector<std::pair<Host*, float>> pill;
+                float width;
+            };
+            std::vector<Row> rows;
+            Row row;
+            row.width = curW;
+            for (auto* hh : favs) {
+                float pw = 10.0f + 6.0f + 6.0f + g.textWidth(hh->label, ts::SMALL_MEDIUM) + 10.0f;
+                if (row.width + 6.0f + pw > maxW && !row.pill.empty()) {
+                    rows.push_back(row);
+                    row = Row{};
+                    row.width = 0.0f;
+                }
+                row.pill.push_back({hh, pw});
+                row.width += (row.pill.size() == 1 ? 0.0f : 6.0f) + pw;
+            }
+            if (!row.pill.empty())
+                rows.push_back(row);
+            for (size_t ri = 0; ri < rows.size(); ++ri) {
+                float rw = rows[ri].width + (ri == 0 ? labelW + 8.0f : 0.0f);
+                float rx = cx - rw * 0.5f;
+                if (ri == 0) {
+                    g.drawText(Rect(rx, y, labelW + 2.0f, 28.0f), "Favorites", ts::LABEL, t.muted, HAlign::Left,
+                               VAlign::Middle);
+                    rx += labelW + 8.0f;
+                }
+                for (auto& pp : rows[ri].pill) {
+                    Rect pr(rx, y, pp.second, 28.0f);
+                    std::string id = "empty-fav:" + pp.first->id;
+                    bool hover = ui.isHot(id);
+                    g.fillRound(pr, 14.0f, hover ? t.raised : t.panel);
+                    g.strokeRound(pr, 14.0f, t.hairline, 1.0f);
+                    g.fillCircle(pr.x + 10.0f + 3.0f, pr.cy(), 3.0f, t.accent);
+                    g.drawText(Rect(pr.x + 10.0f + 6.0f + 6.0f, pr.y, pr.w - 26.0f, pr.h), pp.first->label,
+                               ts::SMALL_MEDIUM, t.text, HAlign::Left, VAlign::Middle);
+                    ui.hit(id, pr);
+                    rx += pp.second + 6.0f;
+                }
+                y += 28.0f + (ri + 1 < rows.size() ? 6.0f : 0.0f);
+            }
+        }
+    }
+}
+
+void paintSplitPane(App& app, Ui& ui, const Palette& t, Tab& tab, Rect area, bool focused) {
+    Gfx& g = *ui.g;
+    g.fillRect(area, t.term_bg);
+    Rect head(area.x, area.y, area.w, 28.0f);
+    g.fillRect(head, t.term_bg_soft);
+    if (focused)
+        g.fillRect(Rect(head.x, head.y, head.w, 2.0f), t.accent);
+    std::string paneHit = "pane-focus:" + std::to_string(tab.id);
+    // status dot
+    g.fillCircle(head.x + 12.0f + 3.0f, head.cy(), 3.0f, statusColor(t, tab.status));
+    float lx = head.x + 12.0f + 6.0f + 7.0f;
+    std::string closeHit = "tab-close:" + std::to_string(tab.id);
+    Rect closeR(head.r() - 4.0f - 24.0f, head.y + 2.0f, 24.0f, 24.0f);
+    // status word right aligned before close
+    std::string word = paneStatusWord(tab.status);
+    float wordW = g.textWidth(word, ts::MICRO);
+    g.drawText(Rect(closeR.x - 7.0f - wordW - 2.0f, head.y, wordW + 2.0f, head.h), word, ts::MICRO, t.term_dim,
+               HAlign::Right, VAlign::Middle);
+    float rightEdge = closeR.x - 7.0f - wordW - 7.0f;
+    // target on the right-ish: label max 160, target after; compute sizes
+    std::string label = tab.profile.label;
+    float labelW = std::min(g.textWidth(label, ts::SMALL_MEDIUM), 160.0f);
+    g.drawText(Rect(lx, head.y, labelW + 2.0f, head.h), label, ts::SMALL_MEDIUM, t.term_white, HAlign::Left,
+               VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+    std::string target = tab.profile.targetFull();
+    float targetAvail = rightEdge - (lx + labelW + 7.0f);
+    if (targetAvail > 20.0f) {
+        g.drawText(Rect(lx + labelW + 7.0f, head.y, targetAvail, head.h), target, ts::MONO_MICRO, t.term_dim,
+                   HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+    }
+    widgets::iconBtn(ui, closeHit, closeR, Icon::X, IconBtnKind::Ghost, t, 12.0f);
+    ui.hit(paneHit, head);
+    ui.hit(closeHit, closeR);
+    Rect body(area.x, area.y + 28.0f, area.w, area.h - 28.0f);
+    paintTerminalSurface(app, ui, t, tab, body, focused, true);
+}
+
+void paintTerminalArea(App& app, Ui& ui, const Palette& t, Rect area) {
+    Gfx& g = *ui.g;
+    if (app.tabs.empty()) {
+        paintEmptyStates(app, ui, t, area);
+        return;
+    }
+    Tab* a = app.activeTabPtr();
+    Tab* b = app.splitTabPtr();
+    if (a && b && a != b) {
+        float leftW = std::floor((area.w - 1.0f) * 0.5f);
+        Rect la(area.x, area.y, leftW, area.h);
+        g.fillRect(Rect(area.x + leftW, area.y, 1.0f, area.h), t.term_line);
+        Rect rb(area.x + leftW + 1.0f, area.y, area.w - leftW - 1.0f, area.h);
+        paintSplitPane(app, ui, t, *a, la, app.focusPane == 0);
+        paintSplitPane(app, ui, t, *b, rb, app.focusPane == 1);
+    } else {
+        Tab* t0 = a ? a : b;
+        if (!t0) {
+            paintEmptyStates(app, ui, t, area);
+            return;
+        }
+        paintTerminalSurface(app, ui, t, *t0, area, true, true);
+    }
+}
+
+void paintStatusBar(App& app, Ui& ui, const Palette& t, float w, float y) {
+    Gfx& g = *ui.g;
+    Rect bar(0, y, w, metrics::STATUS_H);
+    g.fillRect(bar, t.bar);
+    g.fillRect(Rect(0, y, w, 1.0f), t.hairline);
+    float cy = bar.cy();
+    Tab* tb = app.focusedTab();
+    if (tb) {
+        float x = 12.0f;
+        g.fillCircle(x + 3.5f, cy, 3.5f, statusColor(t, tb->status));
+        x += 7.0f + 9.0f;
+        std::string target = tb->profile.targetFull();
+        float maxTarget = 230.0f;
+        float tw = std::min(g.textWidth(target, ts::MONO_MICRO), maxTarget);
+        g.drawText(Rect(x, y, tw + 2.0f, bar.h), target, ts::MONO_MICRO, t.text_soft, HAlign::Left, VAlign::Middle,
+                   (unsigned)TextFlags::Ellipsis);
+        x += tw + 9.0f;
+        std::string word = statusBarWord(tb->status);
+        Color sc = tb->status == ConnStatus::Connected      ? t.success_text
+                   : tb->status == ConnStatus::Disconnected ? t.muted
+                   : tb->status == ConnStatus::Failed       ? t.danger_text
+                                                            : t.accent_text;
+        float ww = g.textWidth(word, ts::SMALL);
+        g.drawText(Rect(x, y, ww + 2.0f, bar.h), word, ts::SMALL, sc, HAlign::Left, VAlign::Middle);
+        x += ww + 9.0f;
+        g.fillRect(Rect(x, cy - 6.0f, 1.0f, 12.0f), t.hairline_soft);
+        x += 1.0f + 9.0f;
+        auto dims = tb->dims();
+        std::string grid = std::to_string(dims.first) + " × " + std::to_string(dims.second);
+        float gw = g.textWidth(grid, ts::MONO_MICRO);
+        g.drawText(Rect(x, y, gw + 2.0f, bar.h), grid, ts::MONO_MICRO, t.muted, HAlign::Left, VAlign::Middle);
+        x += gw + 9.0f;
+        if (!tb->live && tb->status == ConnStatus::Connected) {
+            g.fillRect(Rect(x, cy - 6.0f, 1.0f, 12.0f), t.hairline_soft);
+            x += 1.0f + 9.0f;
+            std::string rtt = "RTT " + std::to_string(app.rttFor(*tb)) + " ms";
+            g.drawText(Rect(x, y, g.textWidth(rtt, ts::MONO_MICRO) + 2.0f, bar.h), rtt, ts::MONO_MICRO, t.muted,
+                       HAlign::Left, VAlign::Middle);
+        }
+    } else {
+        g.drawText(Rect(12.0f, y, 260.0f, bar.h), "No active session", ts::SMALL, t.muted, HAlign::Left,
+                   VAlign::Middle);
+    }
+    // Right group
+    float rx = w - 6.0f;
+    widgets::iconBtn(ui, "tool-settings", Rect(rx - 28.0f, cy - 14.0f, 28.0f, 28.0f), Icon::Sliders, IconBtnKind::Ghost,
+                     t, 15.0f);
+    rx -= 28.0f + 4.0f;
+    widgets::iconBtn(ui, "toggle-theme", Rect(rx - 28.0f, cy - 14.0f, 28.0f, 28.0f),
+                     app.resolvedDark() ? Icon::Sun : Icon::Moon, IconBtnKind::Ghost, t, 15.0f);
+    rx -= 28.0f + 4.0f;
+    {
+        float bw = widgets::btnWidth(ui, "Lock vault", true, true);
+        Rect r(rx - bw, cy - 14.0f, bw, 28.0f);
+        widgets::btn(ui, "lock-vault", r, "Lock vault", BtnKind::Ghost, t, true, true, Icon::Lock, 14.0f);
+        rx = r.x - 4.0f;
+    }
+    int fwd = app.fwdActiveCount();
+    if (fwd > 0) {
+        std::string label = std::to_string(fwd) + " active";
+        float tw = g.textWidth(label, ts::SMALL_MEDIUM);
+        Rect r(rx - (13.0f + 5.0f + tw + 14.0f), cy - 12.0f, 13.0f + 5.0f + tw + 14.0f, 24.0f);
+        if (ui.isHot("status-forwards"))
+            ui.g->fillRound(r, metrics::R_XS, t.hover);
+        drawIcon(g, Icon::Forward, Rect(r.x + 7.0f, cy - 6.5f, 13.0f, 13.0f), t.accent_text);
+        g.drawText(Rect(r.x + 7.0f + 13.0f + 5.0f, r.y, tw + 2.0f, r.h), label, ts::SMALL_MEDIUM, t.accent_text,
+                   HAlign::Left, VAlign::Middle);
+        ui.hit("status-forwards", r);
+    }
+}
+
+}  // namespace
+
+void paintToasts(App& app, Ui& ui, const Palette& t, float w, float h) {
+    if (app.toasts.empty())
+        return;
+    Gfx& g = *ui.g;
+    float ta = std::clamp(ui.toastAnim, 0.0f, 1.0f);
+    bool layer = ta < 0.999f;
+    if (layer)
+        g.pushLayer(ta, 0.0f, (1.0f - ta) * 12.0f);
+    float bottom = h - 16.0f;
+    float maxTextW = 300.0f;
+    for (int i = (int)app.toasts.size() - 1; i >= 0; --i) {
+        const Toast& toast = app.toasts[i];
+        float th = wrapH(g, toast.text, ts::SMALL_MEDIUM, maxTextW);
+        float tw = std::min(g.textWidth(toast.text, ts::SMALL_MEDIUM), maxTextW);
+        float cw = 12.0f + 16.0f + 9.0f + std::max(tw, 20.0f) + 12.0f;
+        float ch = std::max(40.0f, 20.0f + th);
+        float x = w - 16.0f - cw;
+        float y = bottom - ch;
+        Rect r(x, y, cw, ch);
+        Color border = toast.kind == ToastKind::Success  ? t.success.withA(0.45f)
+                       : toast.kind == ToastKind::Danger ? t.danger.withA(0.45f)
+                                                         : t.hairline;
+        Color iconCol = toast.kind == ToastKind::Success  ? t.success_text
+                        : toast.kind == ToastKind::Danger ? t.danger_text
+                                                          : t.focus;
+        Icon icon = toast.kind == ToastKind::Success  ? Icon::Check
+                    : toast.kind == ToastKind::Danger ? Icon::Warning
+                                                      : Icon::Info;
+        g.shadow(r, metrics::R_MD, 4.0f, t.shadow);
+        g.fillRound(r, metrics::R_MD, t.panel);
+        g.strokeRound(r, metrics::R_MD, border, 1.0f);
+        drawIcon(g, icon, Rect(x + 12.0f, y + 11.0f, 16.0f, 16.0f), iconCol);
+        g.drawText(Rect(x + 12.0f + 16.0f + 9.0f, y + 10.0f, maxTextW, th + 1.0f), toast.text, ts::SMALL_MEDIUM, t.text,
+                   HAlign::Left, VAlign::Top, (unsigned)TextFlags::Wrap);
+        bottom = y - 8.0f;
+    }
+    if (layer)
+        g.popLayer();
+}
+
+void paintShell(App& app, Ui& ui, const Palette& t, float w, float h) {
+    Gfx& g = *ui.g;
+    g.fillRect(Rect(0, 0, w, h), t.bg);
+    bool strip = app.live && app.mode == AppMode::Unlocked && app.overlay == Overlay::None &&
+                 app.updater.phase == "Ready" && !app.updater.stripDismissed;
+    float stripH = strip ? 32.0f : 0.0f;
+    float statusY = h - metrics::STATUS_H;
+    float bodyH = statusY - stripH;
+    float sideW = app.sidebarCollapsed ? 0.0f : metrics::SIDEBAR_W;
+    if (!app.sidebarCollapsed)
+        paintSidebar(app, ui, t, w, bodyH);
+    float mainX = sideW, mainW = w - sideW;
+    g.fillRect(Rect(mainX, 0, mainW, bodyH), t.bg);
+    paintTabStrip(app, ui, t, mainX, mainW);
+    Rect content(mainX, metrics::TAB_STRIP_H, mainW, bodyH - metrics::TAB_STRIP_H);
+    if (filesDockSideBySide(app, w)) {
+        float dockW = std::round(std::clamp(w * 0.42f, 480.0f, 600.0f));
+        float termW = mainW - dockW - 1.0f;
+        Rect termR(content.x, content.y, termW, content.h);
+        paintTerminalArea(app, ui, t, termR);
+        g.fillRect(Rect(content.x + termW, content.y, 1.0f, content.h), t.hairline);
+        Rect dockR(content.x + termW + 1.0f, content.y, dockW, content.h);
+        paintFilesDock(app, ui, t, dockR);
+    } else if (app.view == MainView::Sftp || app.filesDock) {
+        paintSftp(app, ui, t, content.x, content.y, content.w, content.h);
+    } else {
+        paintTerminalArea(app, ui, t, content);
+    }
+    if (strip)
+        paintUpdateStrip(app, ui, t, w, Rect(0, bodyH, w, 32.0f));
+    paintStatusBar(app, ui, t, w, statusY);
+}
+
+bool cmdShell(App& app, const std::string& id) {
+    auto starts = [&](const char* p) {
+        return id.rfind(p, 0) == 0;
+    };
+    if (id == "collapse-sidebar") {
+        app.sidebarCollapsed = true;
+        return true;
+    }
+    if (id == "expand-sidebar") {
+        app.sidebarCollapsed = false;
+        return true;
+    }
+    if (id == "search-trigger" || id == "quick-connect" || id == "empty-quick-connect") {
+        app.openPalette("search-trigger");
+        return true;
+    }
+    if (id == "new-host" || id == "empty-new-host" || id == "empty-add-host") {
+        app.openHostEditor(std::nullopt, "new-host");
+        return true;
+    }
+    if (id == "empty-import") {
+        app.openImportExport(IeTab::Export, "tool-transfer");
+        return true;
+    }
+    if (id == "filter:all") {
+        app.sidebarFilter = SidebarFilter{};
+        return true;
+    }
+    if (id == "filter:fav") {
+        app.sidebarFilter = SidebarFilter{SidebarFilter::Favorites, ""};
+        return true;
+    }
+    if (starts("filter:g:")) {
+        app.sidebarFilter = SidebarFilter{SidebarFilter::Group, id.substr(9)};
+        return true;
+    }
+    if (starts("host-row:")) {
+        app.openHost(id.substr(9));
+        return true;
+    }
+    if (starts("empty-fav:")) {
+        app.openHost(id.substr(10));
+        return true;
+    }
+    if (starts("host-edit:")) {
+        app.openHostEditor(id.substr(10), "host-row");
+        return true;
+    }
+    if (starts("host-star:")) {
+        if (Host* h = app.hostById(id.substr(10)))
+            h->favorite = !h->favorite;
+        return true;
+    }
+    if (id == "tool-keys") {
+        app.openKeychain("tool-keys");
+        return true;
+    }
+    if (id == "tool-known-hosts") {
+        app.openKnownHosts("tool-known-hosts");
+        return true;
+    }
+    if (id == "tool-snippets") {
+        app.openSnippets(app.data.snippets.empty() ? std::nullopt
+                                                   : std::optional<std::string>(app.data.snippets.front().id),
+                         "tool-snippets");
+        return true;
+    }
+    if (id == "tool-forwards" || id == "status-forwards") {
+        app.openForwarding("tool-forwards");
+        return true;
+    }
+    if (id == "tool-transfer") {
+        app.openImportExport(IeTab::Export, "tool-transfer");
+        return true;
+    }
+    if (id == "tool-settings") {
+        app.openSettings("tool-settings");
+        return true;
+    }
+    if (id == "files-action") {
+        if (app.filesDock || app.view == MainView::Sftp) {
+            app.filesDock = false;
+            app.view = MainView::Terminal;
+        } else if (!app.tabs.empty()) {
+            app.filesDock = true;
+            app.view = MainView::Terminal;
+        }
+        return true;
+    }
+    if (id == "split-action") {
+        app.openSplitMenu("split-action");
+        return true;
+    }
+    if (starts("tab-close:")) {
+        try {
+            app.closeTab(std::stoi(id.substr(10)));
+        } catch (...) {
+        }
+        return true;
+    }
+    if (starts("tab-cancel:")) {
+        try {
+            app.closeTab(std::stoi(id.substr(11)));
+        } catch (...) {
+        }
+        return true;
+    }
+    if (starts("tab:")) {
+        try {
+            int tid = std::stoi(id.substr(4));
+            if (app.splitTab && *app.splitTab == tid)
+                app.activateTab(tid, 1);
+            else
+                app.activateTab(tid, 0);
+            app.overlay = Overlay::None;
+        } catch (...) {
+        }
+        return true;
+    }
+    if (starts("pane-focus:")) {
+        try {
+            int tid = std::stoi(id.substr(11));
+            Tab* tb = app.tabById(tid);
+            if (tb)
+                app.activateTab(tid, app.splitTab && *app.splitTab == tid ? 1 : 0);
+        } catch (...) {
+        }
+        return true;
+    }
+    if (starts("terminal:")) {
+        try {
+            int tid = std::stoi(id.substr(9));
+            app.activateTab(tid, app.splitTab && *app.splitTab == tid ? 1 : 0);
+        } catch (...) {
+        }
+        return true;
+    }
+    if (id == "lock-vault") {
+        app.lockVault();
+        return true;
+    }
+    if (id == "toggle-theme") {
+        app.settings.theme = app.resolvedDark() ? ThemePref::Light : ThemePref::Dark;
+        app.addToast(ToastKind::Success, app.resolvedDark() ? "Dark theme" : "Light theme");
+        return true;
+    }
+    return false;
+}
+
+bool filesDockSideBySide(const App& app, float width) {
+    return app.filesDock && app.view == MainView::Terminal && width >= FILES_DOCK_MIN_W && !app.tabs.empty();
+}

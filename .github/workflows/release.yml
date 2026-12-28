@@ -1,0 +1,378 @@
+name: Release
+
+# Builds the Windows x64 CppTerm release assets from a version tag (vX.Y.Z)
+# and publishes them as a GitHub Release with a combined, signed SHA256SUMS.txt.
+#
+# Publish flow (draft -> verify -> publish): the publish job creates a DRAFT
+# GitHub Release with all assets, so a failure before completion never exposes
+# a half-published release. Only after signing the manifest with the offline
+# Ed25519 release key and verifying it with `sha256sum -c` does it flip the
+# draft to published with `gh release edit --draft=false`. Prerelease tags
+# (vX.Y.Z-*) are created and published as prereleases and are never marked
+# "latest"; stable tags become latest. There is NO protected environment gate:
+# tag pushes build and publish automatically. Recommended: enable immutable
+# releases in repository settings so a published tag and its assets cannot be
+# altered afterwards.
+#
+# Triggers:
+#   - push of a v* tag: validates the tag, builds/tests/packages, publishes.
+#   - workflow_dispatch: builds and uploads artifacts only; never publishes a
+#     release (the publish job is skipped unless the ref is a v* tag).
+#
+# Re-runs: if a previous run left a DRAFT release behind, `gh release create`
+# fails because the tag/draft exists. Delete the draft release in the GitHub
+# UI (or API) and re-run the workflow, or edit the draft to publish it once
+# its assets are verified. Never move or re-tag a published release; bump the
+# version instead.
+#
+# Asset contract (Windows x64, shared with the CppTerm updater):
+#   cppterm-<version>-windows-x64.exe   raw cppterm.exe (self-update payload)
+#   CppTerm-<version>-x64.exe           single-file bundle (launcher stub +
+#                                       LZMA-compressed runtime payload)
+#   SHA256SUMS.txt                      <64 lowercase hex>  <filename>, LF,
+#                                       LC_ALL=C sorted; every asset above
+#   SHA256SUMS.txt.sig                  64 raw Ed25519 bytes over the exact
+#                                       SHA256SUMS.txt bytes
+#
+# <version> is the tag without its leading v, and must equal the
+# `project(cppterm VERSION X.Y.Z ...)` version in CMakeLists.txt.
+#
+# Required repository configuration (maintainer):
+#   - repository secret UPDATE_SIGNING_KEY: unpadded base64url 32-byte Ed25519
+#     release seed (43 characters) whose public key matches
+#     kReleaseSigningPubkeyHex in src/core/updater.cpp (bfda5156...4457c1ae,
+#     JWK x v9pRVmTBRDdQyq6F97BfBrabtynnm4vFa8-1R0RXwa4).
+#     scripts/sign-release.mjs signs SHA256SUMS.txt with it (Node crypto only).
+#
+# Binaries are unsigned (no Authenticode); release notes say so and point at
+# SHA256SUMS.txt + SHA256SUMS.txt.sig for integrity verification.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to package (without leading v; default: CMakeLists.txt version). Only a tag ref publishes a release."
+        required: false
+        type: string
+
+# Least privilege by default; only the publish job may write contents.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Resolves and validates the version once: a tag must match CMakeLists.txt
+  # and point at a commit on main.
+  version:
+    name: Validate version and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      # Third-party actions in this workflow are pinned to full commit SHAs;
+      # the trailing comment names the release tag the SHA belongs to.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve version
+        id: resolve
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          cmake_version="$(sed -n 's/^[[:space:]]*project(cppterm VERSION \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+          if [ -z "$cmake_version" ]; then
+            echo "::error::Could not read project(cppterm VERSION X.Y.Z ...) from CMakeLists.txt"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            # Reject build metadata (+...) and invalid shapes on the raw tag:
+            # prerelease tags must be marked --prerelease by the publish job.
+            if ! printf '%s' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::Tag '$GITHUB_REF_NAME' must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease (build metadata is not allowed)"
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+            if [ "$version" != "$cmake_version" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME (version $version) does not match CMakeLists.txt version $cmake_version"
+              exit 1
+            fi
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tagged commit $GITHUB_SHA is not on main; releases must be tagged from main"
+              exit 1
+            fi
+          elif [ -n "${INPUT_VERSION:-}" ]; then
+            version="${INPUT_VERSION#v}"
+            version="${version%%+*}"
+          else
+            version="$cmake_version"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version '$version' (expected MAJOR.MINOR.PATCH[-prerelease])"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $version"
+
+  build-windows:
+    name: Windows x64 (MSYS2 UCRT64)
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Release builds intentionally DO NOT restore or save any shared build
+      # cache: a poisoned cache from a lower-trust workflow must never reach
+      # release artifacts. Do not add a cache step here (cache: false below).
+      #
+      # Package names are the MSYS2 UCRT64 packages that provide what
+      # CMakeLists.txt and scripts/pack_single_exe.ps1 need:
+      #   gcc/cmake/ninja      -> toolchain + build system + windres
+      #   qt6-base             -> Qt6 Core/Gui/Widgets/OpenGL/OpenGLWidgets/Test
+      #                           and windeployqt6
+      #   libsodium, sqlite    -> pkg-config libsodium, sqlite3 (+ sqlite3.h)
+      #   libssh2, openssl     -> pkg-config libssh2, libcrypto (OpenSSL::Crypto)
+      #   zlib                 -> ZLIB::ZLIB
+      #   xz                   -> /ucrt64/include/lzma.h + liblzma (-llzma)
+      - name: Setup MSYS2 (UCRT64)
+        id: msys2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          release: true
+          update: true
+          cache: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-libsodium
+            mingw-w64-ucrt-x86_64-sqlite
+            mingw-w64-ucrt-x86_64-libssh2
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-xz
+
+      # build-qt.ps1 and pack_single_exe.ps1 look for MSYS2 bash first in
+      # $env:MSYS2_BASH, so point them at the MSYS2 installation that setup-msys2
+      # just provisioned (the action installs to $RUNNER_TEMP\msys64).
+      - name: Export MSYS2_BASH for the build and package scripts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bash = Join-Path '${{ steps.msys2.outputs.msys2-location }}' 'usr\bin\bash.exe'
+          if (-not (Test-Path -LiteralPath $bash)) { throw "MSYS2 bash not found at $bash" }
+          Add-Content -Path $env:GITHUB_ENV -Value "MSYS2_BASH=$bash"
+          Write-Output "MSYS2_BASH=$bash"
+
+      - name: Build (Qt 6 / MSYS2 UCRT64)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-qt.ps1
+          if ($LASTEXITCODE -ne 0) { throw "scripts/build-qt.ps1 failed ($LASTEXITCODE)" }
+
+      - name: Run core tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path (Get-Location) 'build-qt\core_test.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "core_test.exe was not produced at $exe" }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw "core_test.exe failed with exit code $LASTEXITCODE" }
+
+      - name: Package Windows assets
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pack_single_exe.ps1 -Version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "scripts/pack_single_exe.ps1 failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          # Raw updater payload: the as-built cppterm.exe, mirroring the asset
+          # contract the in-app updater consumes.
+          Copy-Item -Force build-qt\cppterm.exe "dist\cppterm-$env:VERSION-windows-x64.exe"
+          foreach ($name in @("cppterm-$env:VERSION-windows-x64.exe", "CppTerm-$env:VERSION-x64.exe")) {
+            $path = Join-Path dist $name
+            if (-not (Test-Path -LiteralPath $path)) { throw "Missing expected release asset: $path" }
+          }
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: windows-dist
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes a GitHub Release for tag pushes only (draft -> verify -> publish):
+  #   1. generate the combined SHA256SUMS.txt over every file in dist/;
+  #   2. sign it with the offline Ed25519 release key (UPDATE_SIGNING_KEY);
+  #   3. verify the manifest with `sha256sum -c` and the 64-byte signature;
+  #   4. create the release as a DRAFT with all assets, then publish it with
+  #      `gh release edit --draft=false` (prerelease tags stay prerelease and
+  #      never become "latest"; stable tags become latest).
+  # Recommended: enable immutable releases in repository settings so published
+  # tags and their assets cannot be altered. If a run leaves a DRAFT release
+  # behind, delete the draft (or edit it to publish once verified) and re-run;
+  # never move or re-tag a release.
+  publish:
+    name: Publish GitHub Release
+    needs: [version, build-windows]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.version.result == 'success' && needs.build-windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Repository-wide secret UPDATE_SIGNING_KEY (no protected environment gate;
+    # tag pushes publish automatically). Never logged.
+    permissions:
+      contents: write
+      # Needed by actions/download-artifact to list and download artifacts.
+      actions: read
+    steps:
+      # Needed for scripts/sign-release.mjs (which also reads the embedded
+      # release public key from src/core/updater.cpp).
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: windows-dist
+          path: dist
+
+      - name: Generate SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f SHA256SUMS.txt SHA256SUMS.txt.sig
+          for required in \
+            "cppterm-${VERSION}-windows-x64.exe" \
+            "CppTerm-${VERSION}-x64.exe"; do
+            if [ ! -f "$required" ]; then
+              echo "::error::Required release asset missing: $required"
+              ls -la
+              exit 1
+            fi
+          done
+          : > SHA256SUMS.txt
+          find . -maxdepth 1 -type f \
+            ! -name 'SHA256SUMS.txt' ! -name 'SHA256SUMS.txt.sig' ! -name '*.sig' \
+            -printf '%f\n' \
+            | LC_ALL=C sort \
+            | while IFS= read -r file; do
+                printf '%s  %s\n' "$(sha256sum -- "$file" | cut -d' ' -f1)" "$file" >> SHA256SUMS.txt
+              done
+          echo "SHA256SUMS.txt:"
+          cat SHA256SUMS.txt
+
+      - name: Sign SHA256SUMS.txt (Ed25519)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::UPDATE_SIGNING_KEY repository secret is not set; cannot sign SHA256SUMS.txt"
+            exit 1
+          fi
+          test -s dist/SHA256SUMS.txt
+          # scripts/sign-release.mjs builds the OKP/Ed25519 JWK private key
+          # from UPDATE_SIGNING_KEY (unpadded base64url seed) and the embedded
+          # release public key x (JWK form of kReleaseSigningPubkeyHex in
+          # src/core/updater.cpp), signs the exact SHA256SUMS.txt bytes and
+          # writes 64 raw signature bytes.
+          node scripts/sign-release.mjs dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig
+          test -f dist/SHA256SUMS.txt
+          test -f dist/SHA256SUMS.txt.sig
+          test "$(stat -c%s dist/SHA256SUMS.txt.sig)" -eq 64
+          echo "Release assets:"
+          ls -la dist
+
+      - name: Verify release manifest
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          test "$(stat -c%s dist/SHA256SUMS.txt.sig)" -eq 64
+
+      # Draft-first: the release is created as a draft, so nothing is visible
+      # to users until the separate publish step flips it. Assets, checksum
+      # manifest and Ed25519 signature are all attached to the draft.
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for required in dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig; do
+            if [ ! -f "$required" ]; then
+              echo "::error::Missing release metadata asset: $required"
+              exit 1
+            fi
+          done
+          assets=(dist/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in dist/"
+            exit 1
+          fi
+          printf 'Uploading %d assets for %s:\n' "${#assets[@]}" "$TAG"
+          printf '  %s\n' "${assets[@]}"
+          version="${TAG#v}"
+          # Prepended to the generated notes: CppTerm binaries are unsigned and
+          # integrity is verified through SHA256SUMS.txt + its Ed25519 signature.
+          NOTES="$(cat <<EOF
+          **Unsigned build.** These binaries are not code-signed (no Authenticode); Windows SmartScreen may warn.
+
+          Verify downloads against \`SHA256SUMS.txt\` and its detached Ed25519 signature \`SHA256SUMS.txt.sig\` (64 raw signature bytes over the exact SHA256SUMS.txt bytes).
+
+          Assets for ${version}:
+          - \`cppterm-${version}-windows-x64.exe\` — raw \`cppterm.exe\`, the self-update payload.
+          - \`CppTerm-${version}-x64.exe\` — single-file bundle (launcher stub + compressed runtime payload) for manual download.
+          EOF
+          )"
+          create_args=(
+            --repo "$GITHUB_REPOSITORY"
+            --verify-tag
+            --draft
+            --title "CppTerm $TAG"
+            --notes "$NOTES"
+            --generate-notes
+          )
+          if [[ "$version" == *-* ]]; then
+            create_args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${assets[@]}" "${create_args[@]}"
+
+      # Flips the draft to its final visibility. Prerelease tags stay marked
+      # prerelease and never become "latest"; stable tags become latest.
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          edit_args=(--repo "$GITHUB_REPOSITORY" --draft=false)
+          if [[ "$version" == *-* ]]; then
+            edit_args+=(--prerelease --latest=false)
+          else
+            edit_args+=(--latest)
+          fi
+          gh release edit "$TAG" "${edit_args[@]}"
