@@ -1,7 +1,29 @@
 #include "ui/screen_helpers.h"
 #include <algorithm>
+#include <charconv>
 
 namespace cppterm::ui {
+
+namespace {
+
+// Strict non-negative decimal integer parser; std::from_chars handles conversion/overflow.
+bool parseUintStrict(const std::string& raw, int maxValue, int& out, bool trimWs) {
+    if (maxValue < 0)
+        return false;
+    const std::string s = trimWs ? trim(raw) : raw;
+    if (s.empty())
+        return false;
+    unsigned int v = 0;
+    const char* first = s.data();
+    const char* last = first + s.size();
+    const auto [ptr, ec] = std::from_chars(first, last, v, 10);
+    if (ec != std::errc{} || ptr != last || v > static_cast<unsigned int>(maxValue))
+        return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+}  // namespace
 
 float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
     if (s.empty() || w <= 0.0f)
@@ -65,7 +87,7 @@ float switchRowHeight(Gfx& g, const std::string& help, float w) {
 
 bool parsePort(const std::string& raw, int& out) {
     int v = 0;
-    if (!cppterm::parseUint(raw, 65535, v))
+    if (!parseUintStrict(raw, 65535, v, true))
         return false;
     if (v < 1)
         return false;
@@ -82,7 +104,7 @@ std::optional<int> parseIndex(const std::string& raw) {
     if (raw.empty() || raw.size() > 6)
         return std::nullopt;
     int v = 0;
-    return cppterm::parseUint(raw, 999999, v, false) ? std::optional<int>(v) : std::nullopt;
+    return parseUintStrict(raw, 999999, v, false) ? std::optional<int>(v) : std::nullopt;
 }
 
 }  // namespace cppterm::ui

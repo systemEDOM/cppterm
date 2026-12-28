@@ -68,23 +68,4 @@ bool containsIgnoreCase(std::string_view haystack, std::string_view needle) {
     return false;
 }
 
-bool parseUint(const std::string& raw, int maxValue, int& out, bool trimWs) {
-    const std::string s = trimWs ? trim(raw) : raw;
-    if (s.empty())
-        return false;
-    int v = 0;
-    for (char c : s) {
-        if (c < '0' || c > '9')
-            return false;
-        const int digit = c - '0';
-        if (v > (maxValue - digit) / 10)
-            return false;
-        v = v * 10 + digit;
-        if (v > maxValue)
-            return false;
-    }
-    out = v;
-    return true;
-}
-
 }  // namespace cppterm

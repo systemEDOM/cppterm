@@ -16,8 +16,4 @@ bool equalsIgnoreCase(std::string_view a, std::string_view b);
 int compareIgnoreCase(std::string_view a, std::string_view b);
 bool containsIgnoreCase(std::string_view haystack, std::string_view needle);
 
-// Strict base-10 non-negative integer parsing. Optional surrounding whitespace is
-// trimmed when trimWs is true; values above maxValue, signs and overflow fail.
-bool parseUint(const std::string& raw, int maxValue, int& out, bool trimWs = true);
-
 }  // namespace cppterm
