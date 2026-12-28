@@ -2,6 +2,7 @@
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 #include "core/ssh.h"
+#include "core/text_util.h"
 #include "storage/vault.h"
 #include <algorithm>
 #include <chrono>
@@ -20,11 +21,6 @@ void initNet() {
         net::globalInit();
         std::call_once(g_sshOnce, []() { libssh2_init(0); });
     });
-}
-std::string lowerAscii(std::string s) {
-    for (auto& c : s)
-        c = (char)std::tolower((unsigned char)c);
-    return s;
 }
 std::string hostKeyTypeName(int t) {
     switch (t) {

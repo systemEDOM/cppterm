@@ -2,30 +2,18 @@
 // deliberate flow when a server presents a key that differs from the trusted one.
 // Mirrors apps/desktop/src/ui/hostkey.rs + hostkey_* handlers in state.rs/actions.rs.
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include "platform/platform.h"
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <string>
 
+using namespace cppterm::ui;
+
 namespace {
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
 void clipboardWrite(const std::string& utf8) {
     platform::clipboardWrite(utf8);
-}
-
-bool equalsIgnoreCase(const std::string& a, const std::string& b) {
-    if (a.size() != b.size())
-        return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i]))
-            return false;
-    }
-    return true;
 }
 
 const TextStyle& fpStyle() {

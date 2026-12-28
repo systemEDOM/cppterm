@@ -1,5 +1,6 @@
 // Keychain and Known hosts overlays (immediate-mode Qt implementation).
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include "platform/platform.h"
 #include <algorithm>
 #include <cctype>
@@ -7,55 +8,11 @@
 #include <string>
 #include <vector>
 
+using namespace cppterm::ui;
+
 namespace {
 
 const TextStyle PUB_KEY_STYLE{FontFace::MonoRegular, 11.5f, 17.5f, 0.0f};
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    if (s.empty())
-        return 0.0f;
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
-std::string trimStr(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a]))
-        ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1]))
-        --b;
-    return s.substr(a, b - a);
-}
-
-std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-
-// Clip a hit rect to a scrolling viewport so clipped rows are not clickable.
-void hitClipped(Ui& ui, const std::string& id, Rect r, Rect vp) {
-    float x0 = std::max(r.x, vp.x), y0 = std::max(r.y, vp.y);
-    float x1 = std::min(r.r(), vp.r()), y1 = std::min(r.b(), vp.b());
-    if (x1 > x0 && y1 > y0)
-        ui.hit(id, Rect(x0, y0, x1 - x0, y1 - y0));
-}
-
-// Panel fills that keep only the corners touching a rounded dialog corner round.
-void fillRoundLeft(Gfx& g, Rect r, float rad, Color c) {
-    if (r.w <= 0 || r.h <= 0)
-        return;
-    g.fillRound(r, rad, c);
-    g.fillRect(Rect(r.x, r.y, r.w, std::max(0.0f, r.h - rad)), c);
-    g.fillRect(Rect(r.x, r.y + r.h - rad, std::max(0.0f, r.w - rad), rad), c);
-}
-
-void fillRoundBottom(Gfx& g, Rect r, float rad, Color c) {
-    if (r.w <= 0 || r.h <= 0)
-        return;
-    g.fillRound(r, rad, c);
-    g.fillRect(Rect(r.x, r.y, r.w, std::max(0.0f, r.h - rad)), c);
-}
-
 // Shorten the middle of a string (fingerprints) so the tail stays visible.
 std::string ellipsizeMiddle(Gfx& g, const std::string& s, const TextStyle& st, float maxW) {
     if (g.textWidth(s, st) <= maxW)
@@ -202,13 +159,13 @@ void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, 
 void keychainSubmitForm(App& app) {
     KeychainState& kc = app.keychain;
     bool generating = kc.form == KeyForm::Generate;
-    std::string name = trimStr(kc.name);
+    std::string name = trim(kc.name);
     if (name.empty()) {
         kc.nameError = "Give this key a name.";
         return;
     }
     for (const auto& k : app.data.keys) {
-        if (lowerAscii(k.name) == lowerAscii(name)) {
+        if (equalsIgnoreCase(k.name, name)) {
             kc.nameError = "A key with this name already exists.";
             return;
         }

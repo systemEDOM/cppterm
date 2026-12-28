@@ -1,4 +1,5 @@
 #include "models/model.h"
+#include "core/text_util.h"
 #include <QUuid>
 #include <chrono>
 #include <cstdio>
@@ -6,6 +7,9 @@
 #include <ctime>
 #include <iomanip>
 #include <sstream>
+
+using cppterm::lowerAscii;
+using cppterm::trim;
 
 namespace {
 const int64_t T_NOV_18 = 1794960000000LL;
@@ -377,16 +381,8 @@ std::string newUuid() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
 }
 
-static std::string lowerAscii(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    return s;
-}
 std::string normalizeHostname(const std::string& h) {
-    std::string s = h;
-    while (!s.empty() && std::isspace((unsigned char)s.front()))
-        s.erase(s.begin());
-    while (!s.empty() && std::isspace((unsigned char)s.back()))
-        s.pop_back();
+    std::string s = trim(h);
     if (s.size() >= 2 && s.front() == '[' && s.back() == ']')
         s = s.substr(1, s.size() - 2);
     if (!s.empty() && s.back() == '.')
@@ -394,12 +390,7 @@ std::string normalizeHostname(const std::string& h) {
     return lowerAscii(s);
 }
 std::string hostNaturalKey(const std::string& hostname, int port, const std::string& username) {
-    std::string u = username;
-    while (!u.empty() && std::isspace((unsigned char)u.front()))
-        u.erase(u.begin());
-    while (!u.empty() && std::isspace((unsigned char)u.back()))
-        u.pop_back();
-    return normalizeHostname(hostname) + "|" + std::to_string(port) + "|" + lowerAscii(u);
+    return normalizeHostname(hostname) + "|" + std::to_string(port) + "|" + lowerAscii(trim(username));
 }
 std::string hostTargetFull(const std::string& hostname, int port, const std::string& username) {
     return username + "@" + hostname + ":" + std::to_string(port);

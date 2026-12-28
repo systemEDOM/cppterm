@@ -27,6 +27,7 @@ set(CPPTERM_SOURCES
   src/app/actions.cpp
   src/app/live.cpp
   src/core/json.cpp
+  src/core/text_util.cpp
   src/core/updater.cpp
   src/storage/vault.cpp
   src/core/vt.cpp
@@ -141,6 +142,7 @@ if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core_test.c
     src/core/vt.cpp
     src/core/ssh.cpp
     src/core/json.cpp
+    src/core/text_util.cpp
     src/core/updater.cpp
     )
   target_include_directories(core_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

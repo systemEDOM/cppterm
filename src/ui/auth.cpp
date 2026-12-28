@@ -1,12 +1,10 @@
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 
+using namespace cppterm::ui;
+
 namespace {
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
 void drawAuthLeft(Gfx& g, const Palette& t, float x, float y, float w, float h, bool live, float termPx) {
 palette_unused:;
     g.fillRect(Rect(x, y, w, h), t.term_bg);

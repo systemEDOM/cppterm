@@ -2,7 +2,7 @@
 #pragma once
 #include "platform/gfx.h"
 #include "ui/icons.h"
-#include <map>
+#include <unordered_map>
 #include <vector>
 #include <string>
 #include <functional>
@@ -31,7 +31,7 @@ public:
     const Palette* t = nullptr;
     std::vector<Hit> hits, prevHits;
     std::vector<ScrollAreaInfo> scrollAreas, prevScrollAreas;
-    std::map<std::string, float> scrollOffsets;
+    std::unordered_map<std::string, float> scrollOffsets;
     std::string hot, active, focus, focusReturn;
     float mx = -10000, my = -10000;
     float wheelAccum = 0;
@@ -70,7 +70,7 @@ public:
     bool deleteFocused();
 
 private:
-    std::map<std::string, std::string*> bindings;
+    std::unordered_map<std::string, std::string*> bindings;
 };
 
 // ---- shared widgets (all coordinates logical px) ----

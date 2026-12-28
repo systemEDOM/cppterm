@@ -1,6 +1,7 @@
 #include "app/live.h"
 #include "app/app.h"
 #include "platform/platform.h"
+#include "core/text_util.h"
 #include <QCoreApplication>
 #include <QtCore/qnamespace.h>
 #include <sodium.h>
@@ -15,6 +16,8 @@
 
 namespace fs = std::filesystem;
 namespace json = cppterm::json;
+using cppterm::lowerAscii;
+using cppterm::trim;
 
 namespace {
 
@@ -32,19 +35,6 @@ std::string homeDir() {
 std::string pathUtf8(const fs::path& p) {
     auto u = p.u8string();
     return std::string((const char*)u.data(), u.size());
-}
-std::string lowerAscii(std::string s) {
-    for (auto& c : s)
-        c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-std::string trim(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a]))
-        ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1]))
-        --b;
-    return s.substr(a, b - a);
 }
 std::vector<std::string> splitOn(const std::string& s, char sep) {
     std::vector<std::string> out;

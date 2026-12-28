@@ -59,6 +59,8 @@ Qt-specific behavior. `platform/qt/main_qt.cpp` wires everything together.
 - New use case/action/state transition: `src/app/*`.
 - New screen/widget/overlay: `src/ui/*` (add the `.cpp` and let the `src/ui/*.cpp` CMake glob pick it up).
 - New Qt platform/rendering hook: `src/platform/*.h` + `src/platform/qt/*.cpp`.
+- Shared string helpers live in `src/core/text_util.*`; shared screen/dialog helpers live in
+  `src/ui/screen_helpers.*`.
 - Update `CMakeLists.txt` only when adding a new file outside `src/ui/` (explicit source list) or a new include root.
 
 Includes are written relative to `src/` (for example `#include "models/model.h"`,

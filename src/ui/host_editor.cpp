@@ -1,6 +1,7 @@
 // Host editor: right-hand side sheet for creating or editing a host.
 // Mirrors apps/desktop/src/ui/host_editor.rs + the host_* handlers in actions.rs.
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cctype>
 #include <optional>
@@ -8,31 +9,9 @@
 #include <utility>
 #include <vector>
 
+using namespace cppterm::ui;
+
 namespace {
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
-bool isSpaceCh(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-}
-
-std::string trim(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && isSpaceCh(s[a]))
-        ++a;
-    while (b > a && isSpaceCh(s[b - 1]))
-        --b;
-    return s.substr(a, b - a);
-}
-
-std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-
 bool hasControlChars(const std::string& s) {
     for (size_t i = 0; i < s.size(); ++i) {
         unsigned char c = (unsigned char)s[i];
@@ -70,34 +49,6 @@ std::string authMethodForIndex(int idx) {
         return "agent";
     return "password";
 }
-
-std::optional<int> parseIndex(const std::string& s) {
-    if (s.empty() || s.size() > 6)
-        return std::nullopt;
-    int v = 0;
-    for (char c : s) {
-        if (c < '0' || c > '9')
-            return std::nullopt;
-        v = v * 10 + (c - '0');
-    }
-    return v;
-}
-
-std::optional<int> parsePort(const std::string& raw) {
-    std::string s = trim(raw);
-    if (s.empty() || s.size() > 5)
-        return std::nullopt;
-    int v = 0;
-    for (char c : s) {
-        if (c < '0' || c > '9')
-            return std::nullopt;
-        v = v * 10 + (c - '0');
-    }
-    if (v < 1 || v > 65535)
-        return std::nullopt;
-    return v;
-}
-
 std::vector<std::string> parseTags(const std::string& raw) {
     std::vector<std::string> out;
     size_t start = 0;
@@ -259,7 +210,7 @@ bool validateHost(App& app) {
         e.hostname = "Enter a hostname or IP address.";
     else {
         for (char c : hostname) {
-            if (isSpaceCh(c)) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
                 e.hostname = "Hostnames can't contain spaces.";
                 break;
             }

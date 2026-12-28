@@ -1,49 +1,13 @@
 // Snippets overlay (immediate-mode Qt implementation).
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cctype>
 #include <string>
 
+using namespace cppterm::ui;
+
 namespace {
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    if (s.empty())
-        return 0.0f;
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
-std::string trimStr(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a]))
-        ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1]))
-        --b;
-    return s.substr(a, b - a);
-}
-
-std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-
-// Clip a hit rect to a scrolling viewport so clipped rows are not clickable.
-void hitClipped(Ui& ui, const std::string& id, Rect r, Rect vp) {
-    float x0 = std::max(r.x, vp.x), y0 = std::max(r.y, vp.y);
-    float x1 = std::min(r.r(), vp.r()), y1 = std::min(r.b(), vp.b());
-    if (x1 > x0 && y1 > y0)
-        ui.hit(id, Rect(x0, y0, x1 - x0, y1 - y0));
-}
-
-// Panel fill that keeps only the bottom-left (dialog) corner round.
-void fillRoundLeft(Gfx& g, Rect r, float rad, Color c) {
-    if (r.w <= 0 || r.h <= 0)
-        return;
-    g.fillRound(r, rad, c);
-    g.fillRect(Rect(r.x, r.y, r.w, std::max(0.0f, r.h - rad)), c);
-    g.fillRect(Rect(r.x, r.y + r.h - rad, std::max(0.0f, r.w - rad), rad), c);
-}
-
 // ============================ State helpers ============================
 
 Tab* connectedFocusedTab(App& app) {
@@ -85,9 +49,9 @@ void snippetLoadInto(App& app, const Snippet& s) {
 
 void snippetSave(App& app) {
     SnippetState& sn = app.snippet;
-    std::string name = trimStr(sn.name);
-    std::string command = trimStr(sn.command);  // also strips trailing CR/LF
-    std::string description = trimStr(sn.description);
+    std::string name = trim(sn.name);
+    std::string command = trim(sn.command);  // also strips trailing CR/LF
+    std::string description = trim(sn.description);
 
     if (name.empty()) {
         sn.error = "Give this snippet a name.";
@@ -100,7 +64,7 @@ void snippetSave(App& app) {
     for (const auto& s : app.data.snippets) {
         if (sn.editingId && s.id == *sn.editingId)
             continue;
-        if (lowerAscii(s.name) == lowerAscii(name)) {
+        if (equalsIgnoreCase(s.name, name)) {
             sn.error = "A snippet with this name already exists.";
             return;
         }
@@ -144,7 +108,7 @@ std::string snippetTerminalCommand(const std::string& raw) {
     joined.reserve(raw.size());
     for (char c : raw)
         joined.push_back((c == '\n' || c == '\r') ? ' ' : c);
-    return trimStr(sanitizePaste(joined, true));
+    return trim(sanitizePaste(joined, true));
 }
 
 void snippetExecuteRun(App& app) {

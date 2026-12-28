@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -6,6 +7,8 @@
 
 // SFTP / Files lane: full-window dual-pane browser, docked Files panel, transfer queue and commands.
 // All coordinates are logical pixels; paint functions fill the rects handed to them by shell.cpp.
+
+using namespace cppterm::ui;
 
 namespace {
 
@@ -62,16 +65,6 @@ const FileEntry* selectedEntryOf(const SftpState& s, Side side) {
 bool activeHasSelection(const App& app) {
     return selectedEntryOf(app.sftp, app.sftp.activeSide) != nullptr;
 }
-
-std::string trimStr(const std::string& in) {
-    size_t a = 0, b = in.size();
-    while (a < b && (in[a] == ' ' || in[a] == '\t' || in[a] == '\r' || in[a] == '\n'))
-        ++a;
-    while (b > a && (in[b - 1] == ' ' || in[b - 1] == '\t' || in[b - 1] == '\r' || in[b - 1] == '\n'))
-        --b;
-    return in.substr(a, b - a);
-}
-
 bool hasBadNameChars(const std::string& n) {
     for (unsigned char c : n)
         if (c == '/' || c == '\\' || c < 0x20 || c == 0x7F)
@@ -93,14 +86,6 @@ bool ieq(const std::string& a, const std::string& b) {
     }
     return true;
 }
-
-std::string lowerAscii(std::string s) {
-    for (auto& c : s)
-        if (c >= 'A' && c <= 'Z')
-            c = (char)(c - 'A' + 'a');
-    return s;
-}
-
 bool parseIndex(const std::string& id, const std::string& prefix, int& out) {
     if (id.rfind(prefix, 0) != 0)
         return false;
@@ -841,7 +826,7 @@ void createFolder(App& app) {
     SftpState& s = app.sftp;
     if (!s.folderOpen)
         return;
-    std::string name = trimStr(s.folderEdit);
+    std::string name = trim(s.folderEdit);
     if (name.empty()) {
         s.folderError = "Enter a folder name.";
         return;
@@ -870,7 +855,7 @@ void applyRename(App& app) {
         return;
     Side side = s.renameSide;
     std::string from = s.renameFrom;
-    std::string name = trimStr(s.renameEdit);
+    std::string name = trim(s.renameEdit);
     if (name.empty()) {
         s.renameError = "Enter a name.";
         return;
@@ -1058,7 +1043,7 @@ bool cmdSftp(App& app, const std::string& id) {
                 bool ad = a.kind == FileKind::Dir, bd = b.kind == FileKind::Dir;
                 if (ad != bd)
                     return ad;
-                return lowerAscii(a.name) < lowerAscii(b.name);
+                return compareIgnoreCase(a.name, b.name) < 0;
             });
         }
         app.addToast(ToastKind::Info, std::string(side == Side::Local ? "Local" : "Remote") + " folder refreshed");

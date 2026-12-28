@@ -1,5 +1,6 @@
 #include "core/updater.h"
 #include "core/json.h"
+#include "core/text_util.h"
 #include <QChar>
 #include <QCryptographicHash>
 #include <QDir>
@@ -36,14 +37,12 @@ namespace fs = std::filesystem;
 
 namespace cppterm::updater {
 
+using cppterm::json::bytesToString;
+
 namespace {
 
 constexpr const char* kReleaseSigningPubkeyHexConst =
     "bfda515664c1443750caae85f7b05f06b69bb729e79b8bc56bcfb5474457c1ae";
-
-std::string bytesToString(const QByteArray& bytes) {
-    return std::string(bytes.constData(), static_cast<size_t>(bytes.size()));
-}
 
 fs::path toPath(const std::string& utf8) {
     const auto* data = reinterpret_cast<const char8_t*>(utf8.data());
@@ -324,11 +323,6 @@ bool validHeaderValue(const std::string& value) {
         if (c < 0x20 || c == 0x7F)
             return false;
     return true;
-}
-
-std::string lowerAscii(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
 }
 
 bool hostAllowed(const std::string& host) {

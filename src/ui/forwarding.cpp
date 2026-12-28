@@ -1,59 +1,13 @@
 // Port forwarding overlay (immediate-mode Qt implementation).
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cctype>
 #include <string>
 
+using namespace cppterm::ui;
+
 namespace {
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    if (s.empty())
-        return 0.0f;
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
-std::string trimStr(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a]))
-        ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1]))
-        --b;
-    return s.substr(a, b - a);
-}
-
-// Clip a hit rect to a scrolling viewport so clipped rows are not clickable.
-void hitClipped(Ui& ui, const std::string& id, Rect r, Rect vp) {
-    float x0 = std::max(r.x, vp.x), y0 = std::max(r.y, vp.y);
-    float x1 = std::min(r.r(), vp.r()), y1 = std::min(r.b(), vp.b());
-    if (x1 > x0 && y1 > y0)
-        ui.hit(id, Rect(x0, y0, x1 - x0, y1 - y0));
-}
-
-// Panel fill that keeps only the bottom-right (dialog) corner round.
-void fillRoundRight(Gfx& g, Rect r, float rad, Color c) {
-    if (r.w <= 0 || r.h <= 0)
-        return;
-    g.fillRound(r, rad, c);
-    g.fillRect(Rect(r.x, r.y, r.w, std::max(0.0f, r.h - rad)), c);
-    g.fillRect(Rect(r.x + rad, r.y + r.h - rad, std::max(0.0f, r.w - rad), rad), c);
-}
-
-bool parsePort(const std::string& raw, int& out) {
-    std::string s = trimStr(raw);
-    if (s.empty() || s.size() > 5)
-        return false;
-    int v = 0;
-    for (char c : s) {
-        if (!std::isdigit((unsigned char)c))
-            return false;
-        v = v * 10 + (c - '0');
-    }
-    if (v < 1 || v > 65535)
-        return false;
-    out = v;
-    return true;
-}
-
 int kindIndex(const std::string& kind) {
     if (kind == "remote")
         return 1;
@@ -89,9 +43,9 @@ void fwdSave(App& app) {
     ForwardState& f = app.fwd;
     FwdErrors e;
     bool dyn = f.kind == "dynamic";
-    std::string name = trimStr(f.name);
-    std::string bindHost = trimStr(f.bindHost);
-    std::string targetHost = trimStr(f.targetHost);
+    std::string name = trim(f.name);
+    std::string bindHost = trim(f.bindHost);
+    std::string targetHost = trim(f.targetHost);
     int bindPort = 0, targetPort = 0;
 
     if (bindHost.empty())
@@ -110,7 +64,7 @@ void fwdSave(App& app) {
     if (name.size() > 200)
         e.name = "Keep the rule name under 200 characters.";
     else if (name.empty())
-        name = (bindHost.empty() ? trimStr(f.bindHost) : bindHost) + ":" + trimStr(f.bindPort);
+        name = (bindHost.empty() ? trim(f.bindHost) : bindHost) + ":" + trim(f.bindPort);
 
     f.errors = e;
     if (e.any())

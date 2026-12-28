@@ -1,36 +1,17 @@
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
+
+using namespace cppterm::ui;
 
 namespace {
 
 // ---------------------------------------------------------------------------------------------
 // Layout helpers
 // ---------------------------------------------------------------------------------------------
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    if (s.empty() || w <= 0.0f)
-        return 0.0f;
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
-std::string trimWs(const std::string& s) {
-    const char* ws = " \t\r\n";
-    size_t a = s.find_first_not_of(ws);
-    if (a == std::string::npos)
-        return "";
-    size_t b = s.find_last_not_of(ws);
-    return s.substr(a, b - a + 1);
-}
-
-float switchRowHeight(Gfx& g, const std::string& help, float w) {
-    float contentW = w - 20.0f - 34.0f - 12.0f;
-    float helpH = help.empty() ? 0.0f : wrapH(g, help, ts::SMALL, contentW);
-    return 14.0f + ts::BODY_MEDIUM.lh + (help.empty() ? 0.0f : 2.0f + helpH);
-}
-
 float fieldBlockHeight(Gfx& g, const std::string& error, const std::string& hint, float w) {
     float h = ts::LABEL.lh + 5.0f + metrics::INPUT_H;
     if (!error.empty())
@@ -68,24 +49,6 @@ float drawFormField(Ui& ui, const std::string& id, float x, float y, float w, co
 
 // Clamp hit rectangles registered by scrolled content to the scroll viewport so hidden parts of
 // partially scrolled controls cannot steal clicks from the header or footer.
-void clipScrollHits(Ui& ui, size_t mark, Rect viewport) {
-    if (mark >= ui.hits.size())
-        return;
-    std::vector<Hit> kept;
-    kept.reserve(ui.hits.size() - mark);
-    for (size_t i = mark; i < ui.hits.size(); ++i) {
-        Hit h = ui.hits[i];
-        float x0 = std::max(h.rect.x, viewport.x), y0 = std::max(h.rect.y, viewport.y);
-        float x1 = std::min(h.rect.r(), viewport.r()), y1 = std::min(h.rect.b(), viewport.b());
-        if (x1 - x0 > 0.5f && y1 - y0 > 0.5f) {
-            h.rect = Rect(x0, y0, x1 - x0, y1 - y0);
-            kept.push_back(h);
-        }
-    }
-    ui.hits.resize(mark);
-    ui.hits.insert(ui.hits.end(), kept.begin(), kept.end());
-}
-
 // ---------------------------------------------------------------------------------------------
 // Scope chips
 // ---------------------------------------------------------------------------------------------
@@ -337,7 +300,7 @@ float exportDoneBody(App& app, Ui& ui, const Palette& t, float x, float y, float
         return top;
     };
 
-    std::string name = trimWs(ie.exportName);
+    std::string name = trim(ie.exportName);
 
     // Header row
     {
@@ -953,7 +916,7 @@ void importPreviewFooter(App& app, Ui& ui, const Palette& t, Rect dlg, float foo
 void ieExportSubmit(App& app) {
     auto& ie = app.ie;
     IeErrors e;
-    std::string name = trimWs(ie.exportName);
+    std::string name = trim(ie.exportName);
     if (name.empty())
         e.name = "Name the export file.";
     else if (name.size() < 10 || name.compare(name.size() - 10, 10, ".rustyterm") != 0)

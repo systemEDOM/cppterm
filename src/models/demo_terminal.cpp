@@ -1,4 +1,5 @@
 #include "models/demo_terminal.h"
+#include "core/text_util.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -216,18 +217,6 @@ std::vector<Line> sessionLines(const SessionProfile& p) {
     return lines;
 }
 
-static std::string lowerStr(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    return s;
-}
-static std::string trimStr(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a]))
-        ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1]))
-        --b;
-    return s.substr(a, b - a);
-}
 static std::vector<std::string> splitWs(const std::string& s) {
     std::vector<std::string> out;
     size_t i = 0;
@@ -245,10 +234,10 @@ static std::vector<std::string> splitWs(const std::string& s) {
 }
 
 std::vector<Line> outputFor(const SessionProfile& p, const std::string& cmdIn) {
-    std::string cmd = trimStr(cmdIn);
-    std::string lower = lowerStr(cmd);
+    std::string cmd = cppterm::trim(cmdIn);
+    std::string lower = cppterm::lowerAscii(cmd);
     auto parts = splitWs(cmd);
-    std::string head = parts.empty() ? "" : lowerStr(parts[0]);
+    std::string head = parts.empty() ? "" : cppterm::lowerAscii(parts[0]);
     auto starts = [&](const char* s) {
         return lower.rfind(s, 0) == 0;
     };
@@ -455,7 +444,7 @@ void Tab::interrupt() {
     histPos = -1;
 }
 bool Tab::submit() {
-    std::string cmd = trimStr(input);
+    std::string cmd = cppterm::trim(input);
     histPos = -1;
     input.clear();
     cursor = 0;

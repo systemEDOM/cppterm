@@ -5,10 +5,13 @@
 // the highlighted row is clamped to the live result count. Mirrors `palette.rs` and the palette
 // engine in the Rust `state.rs`.
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cctype>
 #include <utility>
 #include <vector>
+
+using namespace cppterm::ui;
 
 namespace {
 
@@ -40,54 +43,15 @@ struct QcTarget {
     std::string user, host;
     int port = 22;
 };
-
-std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-
-std::string trimWs(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace((unsigned char)s[a]))
-        ++a;
-    while (b > a && std::isspace((unsigned char)s[b - 1]))
-        --b;
-    return s.substr(a, b - a);
-}
-
-bool containsCI(const std::string& haystack, const std::string& needleLower) {
-    if (needleLower.empty())
-        return true;
-    return lowerAscii(haystack).find(needleLower) != std::string::npos;
-}
-
 // 1..65535, digits only. Leaves `out` untouched on failure.
-bool parsePort(const std::string& digits, int& out) {
-    if (digits.empty())
-        return false;
-    int v = 0;
-    for (char c : digits) {
-        if (!std::isdigit((unsigned char)c))
-            return false;
-        v = v * 10 + (c - '0');
-        if (v > 65535)
-            return false;
-    }
-    if (v < 1)
-        return false;
-    out = v;
-    return true;
-}
-
 // Parse `user@host[:port]` from a palette query. `[v6-literal]:port` is accepted as well.
 QcTarget parseQuickConnect(const std::string& query) {
     QcTarget out;
-    std::string q = trimWs(query);
+    std::string q = trim(query);
     size_t at = q.find('@');
     if (at == std::string::npos)
         return out;
-    std::string user = trimWs(q.substr(0, at));
+    std::string user = trim(q.substr(0, at));
     std::string rest = q.substr(at + 1);
     auto hasWs = [](const std::string& s) {
         for (unsigned char c : s)
@@ -169,7 +133,7 @@ constexpr int kActionCount = (int)(sizeof(kActions) / sizeof(kActions[0]));
 // searching), matching actions.
 std::vector<PaletteItem> buildResults(const App& app) {
     std::vector<PaletteItem> items;
-    const std::string q = trimWs(app.palette.query);
+    const std::string q = trim(app.palette.query);
     const std::string ql = lowerAscii(q);
     const bool emptyQ = q.empty();
 
@@ -197,7 +161,7 @@ std::vector<PaletteItem> buildResults(const App& app) {
                 hay += " ";
                 hay += tag;
             }
-            if (!containsCI(hay, ql))
+            if (!containsIgnoreCase(hay, ql))
                 continue;
         }
         PaletteItem it;
@@ -214,7 +178,7 @@ std::vector<PaletteItem> buildResults(const App& app) {
     if (!emptyQ) {
         for (const Snippet& s : app.data.snippets) {
             std::string hay = s.name + " " + s.command + " " + s.description;
-            if (!containsCI(hay, ql))
+            if (!containsIgnoreCase(hay, ql))
                 continue;
             PaletteItem it;
             it.kind = ItemKind::Snippet;
@@ -231,7 +195,7 @@ std::vector<PaletteItem> buildResults(const App& app) {
     for (int i = 0; i < kActionCount; ++i) {
         if (!emptyQ) {
             std::string hay = std::string(kActions[i].title) + " " + kActions[i].detail;
-            if (!containsCI(hay, ql))
+            if (!containsIgnoreCase(hay, ql))
                 continue;
         }
         PaletteItem it;
@@ -598,7 +562,7 @@ void paintPalette(App& app, Ui& ui, const Palette& t, float w, float h) {
     // ---- results ----
     float off = ui.scrollBegin("palette-list", viewport, contentH);
     if (n == 0) {
-        drawEmptyState(g, t, viewport, off, trimWs(app.palette.query));
+        drawEmptyState(g, t, viewport, off, trim(app.palette.query));
     } else {
         for (int i = 0; i < n; ++i) {
             Rect row(px + LIST_PAD, viewport.y + rowContentTop(i) - off, pw - LIST_PAD * 2.0f, ROW_H);

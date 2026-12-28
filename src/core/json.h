@@ -12,9 +12,10 @@
 
 namespace cppterm::json {
 
-// UTF-8 std::string <-> QString.
+// UTF-8 std::string <-> QString / QByteArray.
 QString qs(const std::string& s);
 std::string us(const QString& s);
+std::string bytesToString(const QByteArray& bytes);
 
 // JSON value constructors for common app types (UTF-8 strings, integers).
 QJsonValue str(const std::string& s);

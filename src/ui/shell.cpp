@@ -1,14 +1,12 @@
 #include "app/app.h"
+#include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 
+using namespace cppterm::ui;
+
 namespace {
-
-float wrapH(Gfx& g, const std::string& s, const TextStyle& st, float w) {
-    return g.measureText(s, st, w, (unsigned)TextFlags::Wrap).height;
-}
-
 bool hostOpen(const App& app, const std::string& hostId, bool& connected, bool& connecting) {
     bool open = false;
     connected = false;

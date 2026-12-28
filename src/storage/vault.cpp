@@ -1,4 +1,5 @@
 #include "storage/vault.h"
+#include "core/text_util.h"
 #include <sodium.h>
 #include <sqlite3.h>
 #ifdef _WIN32
@@ -212,12 +213,6 @@ std::vector<uint8_t> bytes(const std::string& s) {
 }
 std::string textOf(const std::vector<uint8_t>& v) {
     return std::string(v.begin(), v.end());
-}
-
-std::string lowerAscii(std::string s) {
-    for (auto& c : s)
-        c = (char)std::tolower((unsigned char)c);
-    return s;
 }
 
 }  // namespace

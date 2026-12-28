@@ -3,11 +3,11 @@
 
 namespace cppterm::json {
 
-namespace {
-
 std::string bytesToString(const QByteArray& bytes) {
     return std::string(bytes.constData(), static_cast<size_t>(bytes.size()));
 }
+
+namespace {
 
 // QJsonDocument only accepts objects or arrays at the top level, so a standalone JSON
 // string literal is encoded/decoded by temporarily wrapping it in a one-element array.
