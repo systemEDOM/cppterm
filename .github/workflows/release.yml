@@ -1,7 +1,8 @@
 name: Release
 
-# Builds the Windows x64 CppTerm release assets from a version tag (vX.Y.Z)
-# and publishes them as a GitHub Release with a combined, signed SHA256SUMS.txt.
+# Builds the Windows x64, Linux x64 and macOS CppTerm release assets from a
+# version tag (vX.Y.Z) and publishes them as a GitHub Release with a combined,
+# signed SHA256SUMS.txt.
 #
 # Publish flow (draft -> verify -> publish): the publish job creates a DRAFT
 # GitHub Release with all assets, so a failure before completion never exposes
@@ -15,9 +16,11 @@ name: Release
 # altered afterwards.
 #
 # Triggers:
-#   - push of a v* tag: validates the tag, builds/tests/packages, publishes.
-#   - workflow_dispatch: builds and uploads artifacts only; never publishes a
-#     release (the publish job is skipped unless the ref is a v* tag).
+#   - push of a v* tag: validates the tag, builds/tests/packages Windows,
+#     Linux and macOS, and publishes.
+#   - workflow_dispatch: builds and uploads the Windows, Linux and macOS
+#     artifacts only; never publishes a release (the publish job only runs for
+#     tag pushes: github.event_name == 'push' on refs/tags/v*).
 #
 # Re-runs: if a previous run left a DRAFT release behind, `gh release create`
 # fails because the tag/draft exists. Delete the draft release in the GitHub
@@ -25,10 +28,22 @@ name: Release
 # its assets are verified. Never move or re-tag a published release; bump the
 # version instead.
 #
-# Asset contract (Windows x64, shared with the CppTerm updater):
-#   cppterm-<version>-windows-x64.exe   raw cppterm.exe (self-update payload)
-#   CppTerm-<version>-x64.exe           single-file bundle (launcher stub +
-#                                       LZMA-compressed runtime payload)
+# Asset contract (all three platforms use the same <version>; only the
+# Windows raw executable is consumed by the in-app CppTerm updater):
+#   cppterm-<version>-windows-x64.exe   raw cppterm.exe (Windows self-update
+#                                       payload)
+#   CppTerm-<version>-x64.exe           Windows single-file bundle (launcher
+#                                       stub + LZMA-compressed runtime
+#                                       payload), manual download
+#   cppterm-<version>-linux-x64         raw Linux x64 cppterm ELF binary
+#                                       (manual download; not self-contained)
+#   CppTerm-<version>-linux-x64.tar.gz  Linux x64 portable bundle
+#                                       (cppterm.sh launcher, bundled Qt/deps
+#                                       in lib/, platform plugins, assets),
+#                                       manual download
+#   CppTerm-<version>-macos-<arch>.zip  macOS cppterm.app bundle, ad-hoc signed
+#                                       (<arch> = arm64 or x64; manual download;
+#                                       not notarized)
 #   SHA256SUMS.txt                      <64 lowercase hex>  <filename>, LF,
 #                                       LC_ALL=C sorted; every asset above
 #   SHA256SUMS.txt.sig                  64 raw Ed25519 bytes over the exact
@@ -44,8 +59,10 @@ name: Release
 #     JWK x v9pRVmTBRDdQyq6F97BfBrabtynnm4vFa8-1R0RXwa4).
 #     scripts/sign-release.mjs signs SHA256SUMS.txt with it (Node crypto only).
 #
-# Binaries are unsigned (no Authenticode); release notes say so and point at
-# SHA256SUMS.txt + SHA256SUMS.txt.sig for integrity verification.
+# Binaries are unsigned (no Authenticode on Windows; ad-hoc signature only,
+# no Developer ID signature and no notarization on macOS); release notes say
+# so and point at SHA256SUMS.txt + SHA256SUMS.txt.sig for integrity
+# verification. Linux and macOS assets are manual downloads.
 
 on:
   push:
@@ -53,7 +70,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to package (without leading v; default: CMakeLists.txt version). Only a tag ref publishes a release."
+        description: "Version to package (without leading v; default: CMakeLists.txt version). Only a tag push publishes a release."
         required: false
         type: string
 
@@ -220,11 +237,186 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-linux:
+    name: Linux x64 (Ubuntu, Qt 6)
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Package mapping for CMakeLists.txt and scripts/package-linux.sh:
+      #   build-essential/cmake/ninja-build/pkg-config -> toolchain + build
+      #   qt6-base-dev           -> Qt 6 Core/Gui/Widgets/OpenGL/OpenGLWidgets/
+      #                             Test headers, CMake configs, Qt6 libraries
+      #   qt6-qpa-plugins        -> xcb + offscreen QPA plugins (runtime)
+      #   libsodium-dev, libsqlite3-dev, libssh2-1-dev -> pkg-config deps
+      #   libssl-dev             -> OpenSSL::Crypto
+      #   zlib1g-dev             -> ZLIB::ZLIB
+      #   libgl1-mesa-dev        -> OpenGL/glvnd headers + libGL/libEGL runtime
+      #                             (host GPU libraries for Qt6::OpenGL)
+      # No Qt Network/Svg components are used by the project.
+      - name: Install build dependencies (apt)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-qpa-plugins \
+            libsodium-dev libsqlite3-dev libssh2-1-dev libssl-dev \
+            zlib1g-dev libgl1-mesa-dev
+
+      - name: Configure and build (Qt 6 / Ninja)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux -j"$(nproc)"
+
+      - name: Run core tests
+        run: |
+          set -euo pipefail
+          if [ ! -x build-linux/core_test ]; then
+            echo "::error::build-linux/core_test was not produced"
+            ls -la build-linux || true
+            exit 1
+          fi
+          QT_QPA_PLATFORM=offscreen ./build-linux/core_test
+
+      - name: Package Linux assets
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bash scripts/package-linux.sh "$VERSION"
+
+      # Unpack the release tarball and render a snapshot with a scrubbed
+      # environment, so system Qt libraries/plugins cannot shadow the bundle:
+      # only the wrapper's LD_LIBRARY_PATH/QT_*_PLUGIN_PATH point at the bundle.
+      - name: Smoke test Linux bundle (offscreen, bundled libraries only)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          TARBALL="dist/CppTerm-${VERSION}-linux-x64.tar.gz"
+          test -s "$TARBALL"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          tar -xzf "$TARBALL" -C "$TMP"
+          BUNDLE="$TMP/CppTerm-${VERSION}-linux-x64"
+          test -x "$BUNDLE/cppterm.sh"
+          test -x "$BUNDLE/cppterm"
+          echo "Extracted bundle:"
+          find "$BUNDLE" -maxdepth 3 -type f | LC_ALL=C sort
+          set +e
+          env -i HOME="$TMP" TMPDIR="$TMP" XDG_RUNTIME_DIR="$TMP" PATH=/usr/bin:/bin \
+            QT_QPA_PLATFORM=offscreen \
+            "$BUNDLE/cppterm.sh" --scene workspace --snap "$TMP/smoke.png" --size 640x400 --scale 1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ] || [ ! -s "$TMP/smoke.png" ]; then
+            echo "::error::Linux bundle smoke test failed (exit=$rc)"
+            ls -la "$TMP" "$BUNDLE" "$BUNDLE/lib" || true
+            echo "--- ldd of bundled binary with bundled lib dir:"
+            LD_LIBRARY_PATH="$BUNDLE/lib" ldd "$BUNDLE/cppterm" || true
+            echo "--- unresolved dependencies:"
+            LD_LIBRARY_PATH="$BUNDLE/lib" ldd "$BUNDLE/cppterm" | grep 'not found' || true
+            echo "--- bundled offscreen plugin:"
+            LD_LIBRARY_PATH="$BUNDLE/lib" ldd "$BUNDLE/plugins/platforms/liboffscreen.so" || true
+            echo "--- bundled xcb plugin:"
+            LD_LIBRARY_PATH="$BUNDLE/lib" ldd "$BUNDLE/plugins/platforms/libqxcb.so" || true
+            echo "--- cppterm-ui.log:"
+            cat "$TMP/cppterm-ui.log" 2>/dev/null || true
+            exit 1
+          fi
+          echo "Smoke test passed: smoke.png is $(stat -c%s "$TMP/smoke.png") bytes"
+          env -i HOME="$TMP" TMPDIR="$TMP" XDG_RUNTIME_DIR="$TMP" PATH=/usr/bin:/bin \
+            QT_QPA_PLATFORM=offscreen \
+            "$BUNDLE/cppterm.sh" --list-scenes > "$TMP/scenes.txt"
+          grep -qx 'workspace' "$TMP/scenes.txt"
+          echo "Scenes listed from bundle: $(wc -l < "$TMP/scenes.txt")"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: linux-dist
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: macOS (Homebrew Qt 6)
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Package mapping for CMakeLists.txt and scripts/package-macos.sh:
+      #   qt               -> Qt 6 Core/Gui/Widgets/OpenGL/OpenGLWidgets/Test,
+      #                       CMake configs, macdeployqt
+      #   libsodium, sqlite, libssh2, openssl@3 -> pkg-config deps
+      #   pkg-config, cmake, ninja -> build system (zlib comes from the SDK)
+      - name: Install Homebrew dependencies
+        run: |
+          set -euo pipefail
+          brew install qt libsodium sqlite libssh2 openssl@3 pkg-config cmake ninja
+
+      - name: Configure and build (Qt 6 / Ninja)
+        run: |
+          set -euo pipefail
+          export PATH="$(brew --prefix)/bin:$PATH"
+          QT_PREFIX="$(brew --prefix qt)"
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          export PKG_CONFIG_PATH="$(brew --prefix libsodium)/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig:$(brew --prefix libssh2)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig"
+          echo "Qt: $QT_PREFIX"
+          echo "OpenSSL: $OPENSSL_PREFIX"
+          echo "PKG_CONFIG_PATH: $PKG_CONFIG_PATH"
+          cmake -S . -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${QT_PREFIX};${OPENSSL_PREFIX}" \
+            -DOPENSSL_ROOT_DIR="${OPENSSL_PREFIX}"
+          cmake --build build-macos -j"$(sysctl -n hw.ncpu)"
+
+      - name: Run core tests
+        run: |
+          set -euo pipefail
+          if [ ! -x build-macos/core_test ]; then
+            echo "::error::build-macos/core_test was not produced"
+            ls -la build-macos || true
+            exit 1
+          fi
+          if ! ./build-macos/core_test; then
+            echo "::error::build-macos/core_test failed (if dyld reports missing QtCore, check the Qt rpath below; Qt comes from Homebrew)"
+            echo "--- otool -L build-macos/core_test:"
+            otool -L build-macos/core_test || true
+            echo "--- LC_RPATH entries:"
+            otool -l build-macos/core_test | grep -A2 LC_RPATH || true
+            echo "--- Homebrew Qt: $(brew --prefix qt)"
+            exit 1
+          fi
+
+      - name: Package macOS assets
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bash scripts/package-macos.sh "$VERSION"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: macos-dist
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   # Publishes a GitHub Release for tag pushes only (draft -> verify -> publish):
-  #   1. generate the combined SHA256SUMS.txt over every file in dist/;
-  #   2. sign it with the offline Ed25519 release key (UPDATE_SIGNING_KEY);
-  #   3. verify the manifest with `sha256sum -c` and the 64-byte signature;
-  #   4. create the release as a DRAFT with all assets, then publish it with
+  #   1. download the Windows, Linux and macOS artifacts into a fresh dist/;
+  #   2. generate the combined SHA256SUMS.txt over every file in dist/;
+  #   3. sign it with the offline Ed25519 release key (UPDATE_SIGNING_KEY);
+  #   4. verify the manifest with `sha256sum -c` and the 64-byte signature;
+  #   5. create the release as a DRAFT with all assets, then publish it with
   #      `gh release edit --draft=false` (prerelease tags stay prerelease and
   #      never become "latest"; stable tags become latest).
   # Recommended: enable immutable releases in repository settings so published
@@ -233,8 +425,8 @@ jobs:
   # never move or re-tag a release.
   publish:
     name: Publish GitHub Release
-    needs: [version, build-windows]
-    if: ${{ !cancelled() && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.version.result == 'success' && needs.build-windows.result == 'success' }}
+    needs: [version, build-windows, build-linux, build-macos]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.version.result == 'success' && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # Repository-wide secret UPDATE_SIGNING_KEY (no protected environment gate;
@@ -250,10 +442,30 @@ jobs:
         with:
           persist-credentials: false
 
+      # dist/ must contain exactly this run's artifacts: start from an empty
+      # directory so no duplicate/stale asset from an earlier run can survive.
+      - name: Prepare fresh dist directory
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
       - name: Download Windows artifacts
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
           name: windows-dist
+          path: dist
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: linux-dist
+          path: dist
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: macos-dist
           path: dist
 
       - name: Generate SHA256SUMS.txt
@@ -263,11 +475,30 @@ jobs:
           set -euo pipefail
           cd dist
           rm -f SHA256SUMS.txt SHA256SUMS.txt.sig
+          # Fixed-name assets for all three platforms; every one must exist and
+          # be non-empty before anything is signed.
           for required in \
             "cppterm-${VERSION}-windows-x64.exe" \
-            "CppTerm-${VERSION}-x64.exe"; do
-            if [ ! -f "$required" ]; then
-              echo "::error::Required release asset missing: $required"
+            "CppTerm-${VERSION}-x64.exe" \
+            "cppterm-${VERSION}-linux-x64" \
+            "CppTerm-${VERSION}-linux-x64.tar.gz"; do
+            if [ ! -f "$required" ] || [ ! -s "$required" ]; then
+              echo "::error::Required release asset missing or empty: $required"
+              ls -la
+              exit 1
+            fi
+          done
+          # At least one macOS app zip (name carries the build architecture).
+          shopt -s nullglob
+          macos_zips=(CppTerm-"${VERSION}"-macos-*.zip)
+          if [ "${#macos_zips[@]}" -eq 0 ]; then
+            echo "::error::Required release asset missing: no CppTerm-${VERSION}-macos-*.zip in dist/"
+            ls -la
+            exit 1
+          fi
+          for zipfile in "${macos_zips[@]}"; do
+            if [ ! -s "$zipfile" ]; then
+              echo "::error::macOS release asset is empty: $zipfile"
               ls -la
               exit 1
             fi
@@ -337,14 +568,20 @@ jobs:
           version="${TAG#v}"
           # Prepended to the generated notes: CppTerm binaries are unsigned and
           # integrity is verified through SHA256SUMS.txt + its Ed25519 signature.
+          # Only the Windows raw executable is consumed by the in-app updater;
+          # all Linux and macOS assets (and the Windows single-file bundle) are
+          # manual downloads.
           NOTES="$(cat <<EOF
-          **Unsigned build.** These binaries are not code-signed (no Authenticode); Windows SmartScreen may warn.
+          **Unsigned builds.** These binaries are not code-signed for distribution: Windows builds have no Authenticode signature, and the macOS build carries only an ad-hoc signature (no Developer ID, no notarization). Windows SmartScreen and macOS Gatekeeper may warn.
 
           Verify downloads against \`SHA256SUMS.txt\` and its detached Ed25519 signature \`SHA256SUMS.txt.sig\` (64 raw signature bytes over the exact SHA256SUMS.txt bytes).
 
           Assets for ${version}:
-          - \`cppterm-${version}-windows-x64.exe\` — raw \`cppterm.exe\`, the self-update payload.
-          - \`CppTerm-${version}-x64.exe\` — single-file bundle (launcher stub + compressed runtime payload) for manual download.
+          - \`cppterm-${version}-windows-x64.exe\` — raw \`cppterm.exe\`, the Windows self-update payload consumed by the in-app updater.
+          - \`CppTerm-${version}-x64.exe\` — Windows single-file bundle (launcher stub + compressed runtime payload) for manual download.
+          - \`CppTerm-${version}-linux-x64.tar.gz\` — Linux x64 portable bundle for manual download; extract in a trusted directory and run \`./cppterm.sh\` (X11 or Wayland/XWayland; OpenGL driver only for \`--render gl\`, GPU optional).
+          - \`cppterm-${version}-linux-x64\` — raw Linux x64 \`cppterm\` binary for manual download (needs a compatible Qt 6 runtime; the tarball above is the self-contained Linux download).
+          - \`CppTerm-${version}-macos-*.zip\` — macOS \`cppterm.app\` bundle (ad-hoc signed, not notarized) for manual download.
           EOF
           )"
           create_args=(

@@ -59,7 +59,7 @@ int main() {
     std::error_code ec;
     fs::remove_all(fs::u8path(dir), ec);
     fs::create_directories(fs::u8path(dir), ec);
-    std::string dbPath = dir + "\\vault.db";
+    std::string dbPath = dir + "/vault.db";
 
     // ---------- Vault ----------
     {
@@ -172,10 +172,10 @@ int main() {
         CHECK(gk.public_key.rfind("ssh-ed25519 ", 0) == 0);
         CHECK(gk.fingerprint_sha256.rfind("SHA256:", 0) == 0);
         CHECK(armor.rfind("-----BEGIN OPENSSH PRIVATE KEY-----", 0) == 0);
-        std::ofstream kf("build\\test_key_ed25519", std::ios::binary | std::ios::trunc);
+        std::ofstream kf(fs::u8path(dir + "/test_key_ed25519"), std::ios::binary | std::ios::trunc);
         kf.write(armor.data(), (std::streamsize)armor.size());
         kf.close();
-        std::ofstream pf("build\\test_key_ed25519.pub", std::ios::binary | std::ios::trunc);
+        std::ofstream pf(fs::u8path(dir + "/test_key_ed25519.pub"), std::ios::binary | std::ios::trunc);
         pf << gk.public_key << "\n";
         pf.close();
     }
@@ -382,35 +382,43 @@ int main() {
 
         MockHttp http;
         http.add(kApiUrl, releaseJson(tag, false, false, fullAssets));
-        auto checked = checkForUpdate("0.2.1", http);
-        CHECK(checked.ok() && checked.value.candidate.has_value());
-        if (checked.ok() && checked.value.candidate) {
-            const Candidate& c = *checked.value.candidate;
-            CHECK(c.version == "0.2.2" && c.tag == tag && c.notes == "line1\nline2\tend");
-            CHECK(c.htmlUrl == "https://github.com/systemEDOM/cppterm/releases/tag/v0.2.2");
-            CHECK(c.assetName == assetNameExpected && c.assetUrl == base + assetNameExpected);
-            CHECK(c.checksumsUrl == base + "SHA256SUMS.txt" && c.checksumsSignatureUrl == base + "SHA256SUMS.txt.sig");
-            CHECK(c.size && *c.size == 3);
+        if (currentPlatformSupported()) {
+            auto checked = checkForUpdate("0.2.1", http);
+            CHECK(checked.ok() && checked.value.candidate.has_value());
+            if (checked.ok() && checked.value.candidate) {
+                const Candidate& c = *checked.value.candidate;
+                CHECK(c.version == "0.2.2" && c.tag == tag && c.notes == "line1\nline2\tend");
+                CHECK(c.htmlUrl == "https://github.com/systemEDOM/cppterm/releases/tag/v0.2.2");
+                CHECK(c.assetName == assetNameExpected && c.assetUrl == base + assetNameExpected);
+                CHECK(c.checksumsUrl == base + "SHA256SUMS.txt" &&
+                      c.checksumsSignatureUrl == base + "SHA256SUMS.txt.sig");
+                CHECK(c.size && *c.size == 3);
+            }
+            CHECK(!http.calls.empty() && http.calls[0].accept == "application/vnd.github+json" &&
+                  http.calls[0].maxBytes == kApiMaxBytes && http.calls[0].timeoutSecs == kMetadataTimeoutSecs);
+            auto same = checkForUpdate("0.2.2", http);
+            CHECK(same.ok() && !same.value.candidate.has_value());
+            MockHttp httpDraft;
+            httpDraft.add(kApiUrl, releaseJson(tag, true, false, fullAssets));
+            auto draftRes = checkForUpdate("0.2.1", httpDraft);
+            CHECK(draftRes.ok() && !draftRes.value.candidate.has_value());
+            MockHttp httpPre;
+            httpPre.add(kApiUrl, releaseJson("v0.2.2-rc.1", false, false, fullAssets));
+            auto preRes = checkForUpdate("0.2.1", httpPre);
+            CHECK(!preRes.ok() && preRes.error.kind == ErrorKind::InvalidRelease);
+            MockHttp httpMissingSig;
+            QJsonArray noSig;
+            noSig.append(assetObj(assetNameExpected, 3));
+            noSig.append(assetObj("SHA256SUMS.txt", 100));
+            httpMissingSig.add(kApiUrl, releaseJson(tag, false, false, noSig));
+            auto noSigRes = checkForUpdate("0.2.1", httpMissingSig);
+            CHECK(!noSigRes.ok() && noSigRes.error.kind == ErrorKind::AssetNotFound);
+        } else {
+            // Self-update is Windows x64 only; other platforms must fail before any request.
+            auto unsupported = checkForUpdate("0.2.1", http);
+            CHECK(!unsupported.ok() && unsupported.error.kind == ErrorKind::UnsupportedPlatform);
+            CHECK(http.calls.empty());
         }
-        CHECK(!http.calls.empty() && http.calls[0].accept == "application/vnd.github+json" &&
-              http.calls[0].maxBytes == kApiMaxBytes && http.calls[0].timeoutSecs == kMetadataTimeoutSecs);
-        auto same = checkForUpdate("0.2.2", http);
-        CHECK(same.ok() && !same.value.candidate.has_value());
-        MockHttp httpDraft;
-        httpDraft.add(kApiUrl, releaseJson(tag, true, false, fullAssets));
-        auto draftRes = checkForUpdate("0.2.1", httpDraft);
-        CHECK(draftRes.ok() && !draftRes.value.candidate.has_value());
-        MockHttp httpPre;
-        httpPre.add(kApiUrl, releaseJson("v0.2.2-rc.1", false, false, fullAssets));
-        auto preRes = checkForUpdate("0.2.1", httpPre);
-        CHECK(!preRes.ok() && preRes.error.kind == ErrorKind::InvalidRelease);
-        MockHttp httpMissingSig;
-        QJsonArray noSig;
-        noSig.append(assetObj(assetNameExpected, 3));
-        noSig.append(assetObj("SHA256SUMS.txt", 100));
-        httpMissingSig.add(kApiUrl, releaseJson(tag, false, false, noSig));
-        auto noSigRes = checkForUpdate("0.2.1", httpMissingSig);
-        CHECK(!noSigRes.ok() && noSigRes.error.kind == ErrorKind::AssetNotFound);
 
         // Signed checksums with a synthetic Ed25519 key.
         CHECK(sodium_init() >= 0);
@@ -468,9 +476,9 @@ int main() {
         CHECK(!mismatchRes.ok() && mismatchRes.error.kind == ErrorKind::ChecksumMismatch);
 
         // State round-trip, throttle, corruption.
-        const std::string updaterDir = dir + "\\updater";
+        const std::string updaterDir = dir + "/updater";
         fs::create_directories(fs::u8path(updaterDir), ec);
-        const std::string statePath = updaterDir + "\\updater-state.json";
+        const std::string statePath = updaterDir + "/updater-state.json";
         UpdateState st;
         CHECK(loadState(statePath).lastCheckedUnix == std::nullopt);
         CHECK(checkDue(st, 1000));
@@ -503,10 +511,10 @@ int main() {
             std::ifstream f(fs::u8path(path), std::ios::binary);
             return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         };
-        const std::string baseDir = dir + "\\updater_stage";
+        const std::string baseDir = dir + "/updater_stage";
         fs::create_directories(fs::u8path(baseDir), ec);
-        const std::string exe = baseDir + "\\CppTerm.exe";
-        const std::string statePath = baseDir + "\\state.json";
+        const std::string exe = baseDir + "/CppTerm.exe";
+        const std::string statePath = baseDir + "/state.json";
         const QByteArray oldBytes("old-0.2.1-exe", 13);
         const QByteArray newBytes("new-0.2.2-exe", 13);
         writeFile(exe, std::string(oldBytes.constData(), static_cast<size_t>(oldBytes.size())));
@@ -578,9 +586,9 @@ int main() {
         CHECK(isRegularFile(stagingPath(exe)) && isRegularFile(metaPath(exe)));
 
         // Rename failures: three retries with 50/150/400 ms backoff, rollback restores previous exe.
-        const std::string seamDir = dir + "\\updater_seams";
+        const std::string seamDir = dir + "/updater_seams";
         fs::create_directories(fs::u8path(seamDir), ec);
-        const std::string seamExe = seamDir + "\\CppTerm.exe";
+        const std::string seamExe = seamDir + "/CppTerm.exe";
         writeFile(seamExe, std::string(oldBytes.constData(), static_cast<size_t>(oldBytes.size())));
         CHECK(stageUpdate(seamExe, v22, sha256Hex(newBytes), newBytes).ok());
         StageSeams failing;

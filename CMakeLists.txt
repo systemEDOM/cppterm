@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(cppterm VERSION 0.2.1 LANGUAGES CXX)
+project(cppterm VERSION 0.2.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,7 +62,12 @@ if(WIN32)
   target_link_libraries(cppterm PRIVATE ws2_32 bcrypt crypt32 advapi32 user32 dwmapi)
 endif()
 if(APPLE)
-  set_target_properties(cppterm PROPERTIES MACOSX_BUNDLE TRUE MACOSX_BUNDLE_BUNDLE_NAME "CppTerm")
+  set_target_properties(cppterm PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_BUNDLE_NAME "CppTerm"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.cppterm.app"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
 endif()
 
 option(CPPTERM_BUILD_TESTS "Build headless Qt test executables" ON)

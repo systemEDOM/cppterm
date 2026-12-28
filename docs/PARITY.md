@@ -21,7 +21,7 @@ UI (`src/ui`), application layer (`src/app`) and core engine (`src/core`). The `
 | Native light/dark theme | **Yes** | `System` theme reads `QStyleHints::colorScheme()` and follows `colorSchemeChanged` live. |
 | Native title bar color | **Yes (Windows 11)** | Caption bar painted brand navy `#003473` with light text/glyphs through DWM (`DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`, border, immersive dark mode), re-applied if Qt recreates the HWND; older Windows keeps its default caption. |
 | Open URLs / paths | **Yes** | `QDesktopServices::openUrl`; documents/home via `QStandardPaths`. |
-| Cross-platform sources | **Yes (untested locally)** | Windows/Linux/macOS: POSIX sockets (`src/core/net_compat.h`), `Qt::Key` key codes passed directly to `App::onKey`, POSIX paths + `$XDG_DATA_HOME`/`~/Library/Application Support`, POSIX credential-file fallback, CMake config. Only Windows was compiled and tested on this machine. |
+| Cross-platform sources | **Yes (CI builds for Linux/macOS)** | Windows/Linux/macOS: POSIX sockets (`src/core/net_compat.h`), `Qt::Key` key codes passed directly to `App::onKey`, POSIX paths + `$XDG_DATA_HOME`/`~/Library/Application Support`, POSIX credential-file fallback, CMake config. Windows is compiled and exercised locally; Linux x64 and macOS are built and smoke-checked by the release workflow (full GUI behaviour not manually exercised locally). |
 
 ## UI and scenes
 
@@ -76,7 +76,7 @@ UI (`src/ui`), application layer (`src/app`) and core engine (`src/core`). The `
 | Capability | Status | Notes |
 |---|---|---|
 | GitHub Releases check, Ed25519 manifest verification, staging, restart strip/apply, rollback | **Yes** | Windows x64 self-update: 24 h throttled check after unlock (opt-out), Ed25519 signature over `SHA256SUMS.txt` verified before download, SHA-256 payload check, state in `updater-state.json`, Settings -> Updates, update strip with `Release notes`/`Later`/`Restart now` (session confirmation), next-launch apply, unconfirmed rollback and failed-version loop guard. Other platforms show the manual GitHub download path. Details in `docs/UPDATER.md`. |
-| Installer / packaging scripts / CI | **Yes** | Local single-file LZMA2 bundle (`scripts/pack_single_exe.ps1`) plus tag-triggered GitHub Actions release (`.github/workflows/release.yml`): Windows UCRT64 build, core tests, packages, `SHA256SUMS.txt` + Ed25519 `SHA256SUMS.txt.sig` signing (`scripts/sign-release.mjs`), draft-first GitHub Release for `systemEDOM/cppterm`. An Inno Setup installer is not provided. |
+| Installer / packaging scripts / CI | **Yes** | Tag-triggered GitHub Actions release (`.github/workflows/release.yml`) builds/tests/packages Windows x64 (raw updater payload + single-file LZMA2 `.exe`), Linux x64 (raw binary + portable `.tar.gz` with bundled non-system libs/Qt plugins), and macOS (`CppTerm.app` zip via `macdeployqt`, ad-hoc signed); `SHA256SUMS.txt` covers every asset and is signed to `SHA256SUMS.txt.sig` (`scripts/sign-release.mjs`), published draft-first for `systemEDOM/cppterm`. An Inno Setup installer is not provided. |
 
 ## Verification
 

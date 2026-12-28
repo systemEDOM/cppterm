@@ -42,7 +42,7 @@ struct Harness {
     Ui ui;
     int W = 1280, H = 800;
     float scale = 1.0f;
-    Harness() { gfx.init("C:/Users/edom_/CLionProjects/cppterm/assets"); }
+    Harness() { gfx.init("assets"); }
     void frame() {
         app.tick(monoNow());
         gfx.beginFrame((int)(W * scale), (int)(H * scale), scale);
@@ -118,7 +118,8 @@ struct Harness {
 
 int main(int argc, char** argv) {
     QApplication qapp(argc, argv);
-    std::string dir = "C:\\Users\\edom_\\AppData\\Local\\Temp\\opencode\\cppterm_live_test";
+    const auto liveTempU8 = (fs::temp_directory_path() / "cppterm_live_test").u8string();
+    std::string dir(reinterpret_cast<const char*>(liveTempU8.data()), liveTempU8.size());
     qputenv("CPPTERM_DATA_DIR", QByteArray(dir.c_str(), (int)dir.size()));
     std::error_code ec;
     fs::remove_all(fs::u8path(dir), ec);
@@ -297,11 +298,11 @@ int main(int argc, char** argv) {
             if (h.app.sftp.remoteEntries())
                 std::printf("  remote entries: %zu\n", h.app.sftp.remoteEntries()->size());
             // Upload a local file to remote SFTP root/home.
-            std::string upDir = dir + "\\upload", downDir = dir + "\\download";
+            std::string upDir = dir + "/upload", downDir = dir + "/download";
             fs::create_directories(fs::u8path(upDir), ec);
             fs::create_directories(fs::u8path(downDir), ec);
             {
-                std::ofstream f(upDir + "\\hello.txt", std::ios::binary);
+                std::ofstream f(fs::u8path(upDir + "/hello.txt"), std::ios::binary);
                 f << "hello sftp from cpp\n";
             }
             auto segsOf = [](const std::string& abs) {
@@ -352,7 +353,7 @@ int main(int argc, char** argv) {
             h.frame();
             h.app.dispatch("sftp:download");
             h.frame();
-            std::ifstream dl(downDir + "\\hello.txt", std::ios::binary);
+            std::ifstream dl(fs::u8path(downDir + "/hello.txt"), std::ios::binary);
             std::string got((std::istreambuf_iterator<char>(dl)), std::istreambuf_iterator<char>());
             CHECK_MSG(got == "hello sftp from cpp\n", "downloaded file content mismatch");
             // screenshot of live dock at 1400x900

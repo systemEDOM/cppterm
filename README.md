@@ -52,7 +52,7 @@ CppTerm as **one file**, run:
 
 ```powershell
 .\scripts\pack_single_exe.ps1
-# -> dist\CppTerm-0.2.1-x64.exe  (single self-contained launcher, ~24.3 MiB)
+# -> dist\CppTerm-0.2.2-x64.exe  (single self-contained launcher, ~24.3 MiB)
 ```
 
 The single exe embeds the whole deployed Qt runtime (51 files / 87.57 MiB raw) compressed with
@@ -63,7 +63,8 @@ with the same arguments; later launches reuse that folder and skip extraction. T
 a hash of the payload, so a rebuilt single exe extracts a fresh runtime without clobbering an
 older one. Launching the single exe from an empty folder and passing `--scene`, `--snap`,
 `--shot`, `--render gl`, etc. was verified. The Windows-only Qt payload means the single file is
-Windows x64; on Linux/macOS the Qt project builds natively with CMake (no single-file wrapper).
+Windows x64; Linux and macOS builds are published as separate release assets (see below and
+`docs/UPDATER.md`).
 
 Why not smaller: the Qt payload is dominated by ICU (`libicudt79.dll` 32 MiB) and Qt 6 DLLs
 (~25 MiB). Reaching significantly below ~24 MiB would require a custom static/minimal Qt build
@@ -85,11 +86,11 @@ pacman -S mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-gcc \
 Qt runtime and copies the MinGW C/C++ runtime and `assets/` next to `cppterm.exe`. The build is
 CMake-only: `CMakeLists.txt` is shared by all platforms.
 
-### Linux build (source prepared, not tested on this machine)
+### Linux build (built and smoke-tested in GitHub Actions)
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev libgl1-mesa-dev \
-  libsodium-dev libsqlite3-dev libssh2-1-dev libssl-dev zlib1g-dev
+sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev qt6-qpa-plugins \
+  libgl1-mesa-dev libsodium-dev libsqlite3-dev libssh2-1-dev libssl-dev zlib1g-dev
 cmake -S . -B build-qt -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-qt -j
 ./build-qt/cppterm
@@ -99,12 +100,14 @@ Qt 6.2 or newer is required (Ubuntu 24.04's Qt 6.4 is sufficient). With Qt 6.5+ 
 follows live OS light/dark changes (`QStyleHints::colorSchemeChanged`); older Qt falls back to
 palette luminance.
 
-### macOS build (source prepared, not tested on this machine)
+### macOS build (built in GitHub Actions)
 
 ```bash
 brew install cmake ninja pkg-config qt libsodium sqlite libssh2 openssl@3
-export PKG_CONFIG_PATH="$(brew --prefix libsodium)/lib/pkgconfig:$(brew --prefix libssh2)/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig"
-cmake -S . -B build-qt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+export PKG_CONFIG_PATH="$(brew --prefix libsodium)/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig:$(brew --prefix libssh2)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig"
+cmake -S . -B build-qt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix openssl@3)" \
+  -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
 cmake --build build-qt -j
 open build-qt/cppterm.app
 ```
@@ -174,12 +177,14 @@ open build-qt/cppterm.app
 - **Live UI polish**: toasts, theme switching, settings persistence, workspace restore, SFTP
   dock at >= 1100 pt, modal scrims, keyboard navigation in overlays, palette quick-connect,
   copy/paste shortcuts, snippet paste/run over SSH, and the Rust-to-C++ command naming model.
-- **Signed auto-updates** (`src/core/updater.*`, Settings -> Updates): after vault unlock it checks
-  `github.com/systemEDOM/cppterm` Releases at most once per 24 hours (opt-out), verifies the
-  Ed25519 signature over `SHA256SUMS.txt` before downloading, checks the payload SHA-256, stages
-  it next to the executable and offers **Restart now** (with session confirmation) or applies it
-  at the next launch; unconfirmed updates roll back. Tag-driven release CI and the signing
-  secret are documented in `docs/UPDATER.md`.
+- **Signed auto-updates** (`src/core/updater.*`, Settings -> Updates, Windows x64): after vault
+  unlock it checks `github.com/systemEDOM/cppterm` Releases at most once per 24 hours (opt-out),
+  verifies the Ed25519 signature over `SHA256SUMS.txt` before downloading, checks the payload
+  SHA-256, stages it next to the executable and offers **Restart now** (with session
+  confirmation) or applies it at the next launch; unconfirmed updates roll back. Releases are
+  produced for Windows x64, Linux x64 and macOS by tag-driven GitHub Actions; the signing secret
+  and release contract are documented in `docs/UPDATER.md`. Linux/macOS use the published manual
+  downloads.
 
 See `docs/PARITY.md` for the full feature matrix and the honest list of remaining gaps in live
 mode (notably: import wizard is demo-only while export is real, no jump-host chains yet, no
@@ -220,11 +225,13 @@ Cross-platform source notes:
 - `CMakeLists.txt` — Qt 6.2+ target `cppterm` for Windows (MSYS2/MinGW), Linux and macOS, plus
   `core_test`, `live_flow_qt_test` and `qt_ui_test` targets.
 
-**Cross-platform status:** only Windows x64 was compiled and exercised locally. The Linux/macOS
-source paths and CMake configuration were written for portability but are unverified on this
-machine; native Keychain / Secret Service integration is not wired (POSIX uses the `0600` file
+**Cross-platform status:** Windows x64 is compiled and exercised locally. Linux x64 and macOS
+builds are compiled and smoke-checked by the GitHub Actions release workflow (Linux: core tests
+plus offscreen snapshot of the packaged tarball; macOS: core tests, `macdeployqt`, ad-hoc
+codesign and bundle archive); their full GUI behaviour has not been manually exercised on this
+machine. Native Keychain / Secret Service integration is not wired (POSIX uses the `0600` file
 fallback). The single-file `.exe` wrapper is Windows-only packaging; Linux/macOS use the native
-CMake build output.
+CMake build output (Linux raw binary + portable tar.gz, macOS `.app` zip).
 
 ## Demo scenes and snapshots
 
@@ -390,7 +397,7 @@ incremental 227.6–256.4 s; Blood release cold 38.6 s / incremental 7.5–7.9 s
 ## Layout
 
 ```
-.github/workflows/       release.yml: tag-driven Windows build, tests, single-file pack, Ed25519 signing, GitHub Release
+.github/workflows/       release.yml: tag-driven Windows/Linux/macOS builds, tests, packaging, Ed25519 signing, GitHub Release
 CMakeLists.txt           cross-platform Qt 6 target `cppterm`, core_test, live_flow_qt_test, qt_ui_test
 qt/main_qt.cpp           Qt window/CLI, raster/GL selection + watchdog fallback, timer, theme, title bar, log
 qt/app_qt.h              RasterCanvas/GlCanvas + CanvasController (input mapping, animations, cursor)
@@ -412,8 +419,8 @@ snapshots/               all 33 CppTerm scene renders (Qt backend, 1280x800@2x)
 docs/                    PARITY.md, UPDATER.md, COMPARISON-BLOOD.md
 tests/                   core_test.cpp, live_flow_test.cpp, qt_ui_test.cpp, ssh_probe.cpp
 tools/                   sfx_stub.cpp/.rc + sfx_pack.cpp (LZMA single-file launcher + packer)
-scripts/                 build-qt, test_qt, bench_qt, pack_single_exe, sign-release.mjs, format
-dist/                    CppTerm-0.2.1-x64.exe (single-file distribution, 24.3 MiB)
+scripts/                 build-qt, test_qt, bench_qt, pack_single_exe, package-linux.sh, package-macos.sh, sign-release.mjs, format
+dist/                    CppTerm-0.2.2-x64.exe (single-file Windows distribution, 24.3 MiB)
 ```
 
 ## License

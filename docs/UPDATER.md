@@ -12,8 +12,10 @@ the UI and worker orchestration live in `src/app/live.cpp` and
 |---|---|
 | Repository | `systemEDOM/cppterm` (public) |
 | Latest release API | `https://api.github.com/repos/systemEDOM/cppterm/releases/latest` (`Accept: application/vnd.github+json`, capped at 2 MiB) |
-| Windows x64 updater payload | `cppterm-<version>-windows-x64.exe` (raw `cppterm.exe` built by CMake) |
-| Single-file download for people | `CppTerm-<version>-x64.exe` (LZMA2 launcher bundle containing the runtime) |
+| Windows x64 updater payload | `cppterm-<version>-windows-x64.exe` (raw `cppterm.exe` built by CMake; used by the in-app updater) |
+| Windows single-file download | `CppTerm-<version>-x64.exe` (LZMA2 launcher bundle containing the runtime) |
+| Linux x64 | `cppterm-<version>-linux-x64` (raw binary) and `CppTerm-<version>-linux-x64.tar.gz` (portable bundle with `cppterm.sh`, `assets/`, bundled non-system libs and Qt platform plugins) |
+| macOS | `CppTerm-<version>-macos-<arch>.zip` (`CppTerm.app` bundle deployed with `macdeployqt`, ad-hoc signed; arch is `arm64` or `x64`) |
 | Checksums | `SHA256SUMS.txt`: LF lines of `<64 lowercase hex>  <filename>` |
 | Signature | `SHA256SUMS.txt.sig`: **64 raw Ed25519 bytes** over the exact `SHA256SUMS.txt` bytes (no hex, no envelope) |
 | Embedded release public key | `bfda515664c1443750caae85f7b05f06b69bb729e79b8bc56bcfb5474457c1ae` (`kReleaseSigningPubkeyHex` in `src/core/updater.cpp`) |
@@ -108,14 +110,29 @@ completed API response (`Ok`, `InvalidRelease`, `AssetNotFound`, `InvalidUrl`,
   platforms show "Download from GitHub" and open the validated release page.
 - Demo, headless scene/snapshot, benchmark and test launches never touch the
   updater; `CPPTERM_NO_UPDATER=1` disables the network flow for a live launch.
-- Self-update currently supports **Windows x64**. Other platforms show the manual
-  download path.
+- Self-update currently supports **Windows x64**. Linux and macOS builds are published as
+  manual downloads (the in-app updater shows the manual-download path on those platforms).
 
 The raw updater payload replaces the extracted runtime's `cppterm.exe` (inside
 `%LOCALAPPDATA%\CppTerm\runtime\<bundle-id>\` when running from the single-file
 bundle, or directly in a portable folder). The outer single-file launcher is not
 modified; new users should download the latest single-file bundle, while existing
 installs update their runtime in place.
+
+### Prebuilt Linux and macOS assets
+
+- **Linux x64:** download `CppTerm-<version>-linux-x64.tar.gz`, extract it and run
+  `./CppTerm-<version>-linux-x64/cppterm.sh` (or run the raw `cppterm-<version>-linux-x64`
+  if Qt 6 and the required libraries are installed system-wide). The tarball bundles the
+  non-system shared libraries and Qt `platforms` plugins (`xcb`, `offscreen`) and loads them
+  through `cppterm.sh`; it still uses the host glibc, X11/XWayland and OpenGL driver.
+- **macOS:** download `CppTerm-<version>-macos-<arch>.zip`, unzip it and open `CppTerm.app`.
+  The app is deployed with `macdeployqt` and ad-hoc signed (no Apple notarization); on first
+  launch use Finder's Open (or `xattr -dr com.apple.quarantine CppTerm.app` if Gatekeeper
+  blocks a downloaded copy). Only the runner's native architecture is built per release
+  (`arm64` on `macos-latest` in 2026; the asset name carries the architecture).
+- All platform assets are listed in `SHA256SUMS.txt` and covered by the Ed25519
+  `SHA256SUMS.txt.sig` signature.
 
 ## Releasing a new version
 
@@ -141,19 +158,22 @@ The release workflow is `.github/workflows/release.yml`.
 4. The workflow:
    - validates the tag (`vMAJOR.MINOR.PATCH` or prerelease) against
      `CMakeLists.txt` and requires the tagged commit to be on `main`;
-   - builds all Qt targets on `windows-latest` with MSYS2 UCRT64, runs
-     `core_test.exe`, packages with `scripts/pack_single_exe.ps1 -Version <version>`
-     and copies the raw updater payload;
-   - generates `SHA256SUMS.txt` over `cppterm-<version>-windows-x64.exe` and
-     `CppTerm-<version>-x64.exe`;
+   - builds `windows-latest` (MSYS2 UCRT64): all Qt targets, `core_test.exe`, single-file
+     bundle (`scripts/pack_single_exe.ps1 -Version <version>`) and raw updater payload;
+   - builds `ubuntu-latest`: `core_test`, raw Linux binary and portable `tar.gz`
+     (`scripts/package-linux.sh`), then smoke-tests the bundled app with an offscreen
+     snapshot;
+   - builds `macos-latest`: `core_test`, `CppTerm.app` via `macdeployqt`, ad-hoc codesign
+     and zip (`scripts/package-macos.sh`);
+   - generates `SHA256SUMS.txt` over every asset (Windows, Linux, macOS) and signs it;
    - signs `SHA256SUMS.txt` with `scripts/sign-release.mjs` into
      `SHA256SUMS.txt.sig`, checks the signature is 64 bytes and verifies the manifest
      with `sha256sum -c`;
    - creates a **draft** GitHub Release, attaches all assets, then publishes it
      (`--latest` for stable tags; `--prerelease --latest=false` for prerelease tags).
 
-`workflow_dispatch` runs only the validation/build/artifact steps on a branch and
-never publishes a release. If a run leaves a draft behind, delete the draft (or
+`workflow_dispatch` runs only the validation and all three platform build/artifact steps
+on a branch and never publishes a release. If a run leaves a draft behind, delete the draft (or
 publish it after verifying) and re-run; never move or re-tag a published release
 — bump the version instead.
 
@@ -162,7 +182,7 @@ publish it after verifying) and re-run; never move or re-tag a published release
 ```powershell
 # Build + single-file bundle (version defaults to CMakeLists.txt)
 .\scripts\build-qt.ps1
-.\scripts\pack_single_exe.ps1 -Version 0.2.1
+.\scripts\pack_single_exe.ps1 -Version 0.2.2
 
 # Sign a manifest (seed comes from the offline key; never commit or print it)
 $env:UPDATE_SIGNING_KEY = '<43-char unpadded base64url Ed25519 seed>'
