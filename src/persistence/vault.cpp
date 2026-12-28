@@ -1,7 +1,7 @@
-#include "storage/vault.h"
-#include "storage/credential_store.h"
-#include "storage/vault_crypto.h"
-#include "storage/win_utf8.h"
+#include "persistence/vault.h"
+#include "persistence/credential_store.h"
+#include "persistence/vault_crypto.h"
+#include "persistence/win_utf8.h"
 #include "core/text_util.h"
 #include <sodium.h>
 #include <sqlite3.h>
@@ -63,6 +63,13 @@ struct Stmt {
         else
             sqlite3_bind_null(s, i);
     }
+    void bindOptInt(int i, const std::optional<int>& v) {
+        if (v)
+            bindInt(i, *v);
+        else
+            sqlite3_bind_null(s, i);
+    }
+    void bindBool(int i, bool v) { sqlite3_bind_int(s, i, v ? 1 : 0); }
     void bindInt(int i, int64_t v) { sqlite3_bind_int64(s, i, v); }
     std::string text(int i) const {
         auto* p = (const char*)sqlite3_column_text(s, i);
@@ -79,6 +86,23 @@ struct Stmt {
         return rc == SQLITE_DONE;
     }
 };
+
+// Shared write/readiness helpers for Vault methods.
+bool finish(Stmt& st, sqlite3* db, std::string* err) {
+    if (st.done())
+        return true;
+    if (err)
+        *err = sqlite3_errmsg(db);
+    return false;
+}
+
+bool requireUnlocked(bool unlocked, std::string* err) {
+    if (unlocked)
+        return true;
+    if (err)
+        *err = "Vault is locked.";
+    return false;
+}
 
 const char* SCHEMA_SQL = R"SQL(
 CREATE TABLE vault_meta (
@@ -602,11 +626,8 @@ void Vault::explicitLock() {
 }
 
 bool Vault::changeMasterPassword(const std::string& currentPw, const std::string& newPw, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     uint8_t kek[32];
     if (!deriveKeyArgon2id(currentPw, meta_.kdf_salt.data(), 16, (uint32_t)meta_.kdf_memory_kib,
                            (uint32_t)meta_.kdf_iterations, (uint32_t)meta_.kdf_parallelism, kek)) {
@@ -655,11 +676,8 @@ bool Vault::changeMasterPassword(const std::string& currentPw, const std::string
     st.bindBlob(1, saltV);
     st.bindBlob(2, wrapped);
     st.bindInt(3, nowMillis());
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     meta_.kdf_memory_kib = 65536;
     meta_.kdf_iterations = 3;
     meta_.kdf_parallelism = 1;
@@ -731,11 +749,8 @@ bool Vault::enableKeychain(const std::string& masterPassword, std::string* err) 
 }
 
 bool Vault::disableKeychain(const std::string& masterPassword, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     // Verify password by re-unwrapping using the same checks as changeMasterPassword.
     uint8_t kek[32];
     if (!deriveKeyArgon2id(masterPassword, meta_.kdf_salt.data(), 16, (uint32_t)meta_.kdf_memory_kib,
@@ -835,7 +850,7 @@ bool Vault::openSecretString(const std::string& table, const std::string& record
     return true;
 }
 
-// ---------------- repositories ----------------
+// ---------------- CRUD ----------------
 static std::string tagsJson(const std::vector<std::string>& tags) {
     QJsonArray a;
     for (const auto& t : tags)
@@ -959,11 +974,8 @@ bool Vault::loadAll(DemoData& out, std::string* err) {
 }
 
 bool Vault::createGroup(const std::string& name, Group& out, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     int64_t now = nowMillis();
     int maxOrder = -1;
     {
@@ -979,20 +991,14 @@ bool Vault::createGroup(const std::string& name, Group& out, std::string* err) {
     st.bindInt(4, out.sort_order);
     st.bindInt(5, now);
     st.bindInt(6, now);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 
 bool Vault::saveHost(Host& host, const std::optional<std::string>& newPasswordPlain, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     int64_t now = nowMillis();
     bool isNew = host.id.empty();
     if (!isNew) {
@@ -1040,17 +1046,14 @@ bool Vault::saveHost(Host& host, const std::optional<std::string>& newPasswordPl
         st.bindOptText(7, host.key_id);
         st.bindOptText(8, host.group_id);
         st.bindText(9, tagsJson(host.tags));
-        st.bindInt(10, host.favorite ? 1 : 0);
+        st.bindBool(10, host.favorite);
         st.bindText(11, host.notes);
         st.bindOptBlob(12, pwSealed, hasPw);
         st.bindText(13, nat);
         st.bindInt(14, host.created_at);
         st.bindInt(15, host.updated_at);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     } else {
         Stmt st(db, "UPDATE hosts SET "
                     "label=?,hostname=?,port=?,username=?,auth_method=?,key_id=?,group_id=?,tags=?,favorite=?,notes=?,"
@@ -1063,44 +1066,32 @@ bool Vault::saveHost(Host& host, const std::optional<std::string>& newPasswordPl
         st.bindOptText(6, host.key_id);
         st.bindOptText(7, host.group_id);
         st.bindText(8, tagsJson(host.tags));
-        st.bindInt(9, host.favorite ? 1 : 0);
+        st.bindBool(9, host.favorite);
         st.bindText(10, host.notes);
         st.bindOptBlob(11, pwSealed, hasPw);
         st.bindText(12, nat);
         st.bindInt(13, host.updated_at);
         st.bindText(14, host.id);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     }
     return true;
 }
 
 bool Vault::deleteHost(const std::string& id, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     Stmt st(db, "DELETE FROM hosts WHERE id = ?");
     st.bindText(1, id);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 
 bool Vault::saveKey(SshKey& key, const std::string& privateKeyOpenSsh,
                     const std::optional<std::string>& passphrasePlain, bool isNew, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     int64_t now = nowMillis();
     if (isNew || key.id.empty()) {
         key.id = newUuid();
@@ -1133,16 +1124,13 @@ bool Vault::saveKey(SshKey& key, const std::string& privateKeyOpenSsh,
         st.bindText(3, key.key_type);
         st.bindText(4, key.fingerprint_sha256);
         st.bindText(5, key.public_key);
-        st.bindInt(6, hasPass ? 1 : 0);
+        st.bindBool(6, hasPass);
         st.bindBlob(7, privSealed);
         st.bindOptBlob(8, passSealed, hasPass);
         st.bindInt(9, key.created_at);
         st.bindInt(10, key.updated_at);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     } else {
         Stmt st(db, "UPDATE ssh_keys SET "
                     "name=?,key_type=?,fingerprint_sha256=?,public_key=?,has_passphrase=?,private_key_sealed=?,"
@@ -1151,42 +1139,30 @@ bool Vault::saveKey(SshKey& key, const std::string& privateKeyOpenSsh,
         st.bindText(2, key.key_type);
         st.bindText(3, key.fingerprint_sha256);
         st.bindText(4, key.public_key);
-        st.bindInt(5, hasPass ? 1 : 0);
+        st.bindBool(5, hasPass);
         st.bindBlob(6, privSealed);
         st.bindOptBlob(7, passSealed, hasPass);
         st.bindInt(8, key.updated_at);
         st.bindText(9, key.id);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     }
     return true;
 }
 
 bool Vault::deleteKey(const std::string& id, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     Stmt st(db, "DELETE FROM ssh_keys WHERE id = ?");
     st.bindText(1, id);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 
 bool Vault::addKnownHost(KnownHost& kh, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     if (kh.id.empty())
         kh.id = newUuid();
     if (kh.added_at == 0)
@@ -1203,20 +1179,14 @@ bool Vault::addKnownHost(KnownHost& kh, std::string* err) {
     st.bindText(6, kh.fingerprint_sha256);
     st.bindText(7, nat);
     st.bindInt(8, kh.added_at);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 
 bool Vault::updateKnownHost(KnownHost& kh, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     Stmt st(
         db,
         "UPDATE known_hosts SET hostname=?,port=?,key_type=?,public_key=?,fingerprint_sha256=?,added_at=? WHERE id=?");
@@ -1227,36 +1197,24 @@ bool Vault::updateKnownHost(KnownHost& kh, std::string* err) {
     st.bindText(5, kh.fingerprint_sha256);
     st.bindInt(6, kh.added_at);
     st.bindText(7, kh.id);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 
 bool Vault::deleteKnownHost(const std::string& id, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     Stmt st(db, "DELETE FROM known_hosts WHERE id = ?");
     st.bindText(1, id);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 
 bool Vault::saveSnippet(Snippet& s, bool isNew, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     int64_t now = nowMillis();
     if (isNew || s.id.empty()) {
         s.id = newUuid();
@@ -1275,11 +1233,8 @@ bool Vault::saveSnippet(Snippet& s, bool isNew, std::string* err) {
         st.bindText(5, s.description);
         st.bindInt(6, s.created_at);
         st.bindInt(7, s.updated_at);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     } else {
         Stmt st(db, "UPDATE snippets SET name=?,name_key=?,command=?,description=?,updated_at=? WHERE id=?");
         st.bindText(1, s.name);
@@ -1288,37 +1243,25 @@ bool Vault::saveSnippet(Snippet& s, bool isNew, std::string* err) {
         st.bindText(4, s.description);
         st.bindInt(5, s.updated_at);
         st.bindText(6, s.id);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     }
     return true;
 }
 
 bool Vault::deleteSnippet(const std::string& id, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     Stmt st(db, "DELETE FROM snippets WHERE id = ?");
     st.bindText(1, id);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 
 bool Vault::saveForward(PortForward& f, bool isNew, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     int64_t now = nowMillis();
     if (isNew || f.id.empty()) {
         f.id = newUuid();
@@ -1337,18 +1280,12 @@ bool Vault::saveForward(PortForward& f, bool isNew, std::string* err) {
         st.bindText(5, f.bind_host);
         st.bindInt(6, f.bind_port);
         st.bindOptText(7, f.target_host);
-        if (f.target_port)
-            st.bindInt(8, *f.target_port);
-        else
-            sqlite3_bind_null(st, 8);
-        st.bindInt(9, f.auto_start ? 1 : 0);
+        st.bindOptInt(8, f.target_port);
+        st.bindBool(9, f.auto_start);
         st.bindInt(10, f.created_at);
         st.bindInt(11, f.updated_at);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     } else {
         Stmt st(db, "UPDATE port_forwards SET "
                     "host_id=?,name=?,kind=?,bind_host=?,bind_port=?,target_host=?,target_port=?,auto_start=?,updated_"
@@ -1359,35 +1296,23 @@ bool Vault::saveForward(PortForward& f, bool isNew, std::string* err) {
         st.bindText(4, f.bind_host);
         st.bindInt(5, f.bind_port);
         st.bindOptText(6, f.target_host);
-        if (f.target_port)
-            st.bindInt(7, *f.target_port);
-        else
-            sqlite3_bind_null(st, 7);
-        st.bindInt(8, f.auto_start ? 1 : 0);
+        st.bindOptInt(7, f.target_port);
+        st.bindBool(8, f.auto_start);
         st.bindInt(9, f.updated_at);
         st.bindText(10, f.id);
-        if (!st.done()) {
-            if (err)
-                *err = sqlite3_errmsg(db);
+        if (!finish(st, db, err))
             return false;
-        }
     }
     return true;
 }
 
 bool Vault::deleteForward(const std::string& id, std::string* err) {
-    if (!unlocked_) {
-        if (err)
-            *err = "Vault is locked.";
+    if (!requireUnlocked(unlocked_, err))
         return false;
-    }
     Stmt st(db, "DELETE FROM port_forwards WHERE id = ?");
     st.bindText(1, id);
-    if (!st.done()) {
-        if (err)
-            *err = sqlite3_errmsg(db);
+    if (!finish(st, db, err))
         return false;
-    }
     return true;
 }
 

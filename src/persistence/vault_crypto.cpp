@@ -1,4 +1,4 @@
-#include "storage/vault_crypto.h"
+#include "persistence/vault_crypto.h"
 #include <QByteArray>
 #include <sodium.h>
 

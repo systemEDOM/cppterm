@@ -3,7 +3,7 @@
 #include <libssh2_sftp.h>
 #include "core/ssh.h"
 #include "core/text_util.h"
-#include "storage/vault.h"
+#include "persistence/vault.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>

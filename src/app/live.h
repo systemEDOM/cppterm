@@ -2,7 +2,7 @@
 #pragma once
 #include "app/state.h"
 #include "core/updater.h"
-#include "storage/vault.h"
+#include "persistence/vault.h"
 #include "core/ssh.h"
 #include "core/vt.h"
 #include <memory>

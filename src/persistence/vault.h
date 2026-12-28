@@ -8,8 +8,8 @@
 #include <cstdint>
 #include "models/model.h"
 #include "core/json.h"
-#include "storage/credential_store.h"
-#include "storage/vault_crypto.h"
+#include "persistence/credential_store.h"
+#include "persistence/vault_crypto.h"
 
 struct sqlite3;
 

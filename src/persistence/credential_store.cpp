@@ -1,6 +1,6 @@
-#include "storage/credential_store.h"
-#include "storage/vault.h"
-#include "storage/win_utf8.h"
+#include "persistence/credential_store.h"
+#include "persistence/vault.h"
+#include "persistence/win_utf8.h"
 #include <filesystem>
 #ifdef _WIN32
 #include <windows.h>

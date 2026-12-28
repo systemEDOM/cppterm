@@ -1,5 +1,5 @@
 // Backend self-test: vault format/crypto roundtrip, VT emulator, export envelope helpers.
-#include "storage/vault.h"
+#include "persistence/vault.h"
 #include "core/vt.h"
 #include "core/ssh.h"
 #include "core/json.h"

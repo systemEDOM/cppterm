@@ -1,4 +1,4 @@
-// Small string utilities shared by models, storage, core, app and UI code.
+// Small string utilities shared by models, persistence, core, app and UI code.
 #pragma once
 #include <string>
 #include <string_view>

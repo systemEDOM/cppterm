@@ -30,9 +30,9 @@ set(CPPTERM_SOURCES
   src/core/json.cpp
   src/core/text_util.cpp
   src/core/updater.cpp
-  src/storage/vault.cpp
-  src/storage/vault_crypto.cpp
-  src/storage/credential_store.cpp
+  src/persistence/vault.cpp
+  src/persistence/vault_crypto.cpp
+  src/persistence/credential_store.cpp
   src/core/vt.cpp
   src/core/ssh.cpp
   src/platform/qt/gfx_qt.cpp
@@ -43,7 +43,7 @@ file(GLOB CPPTERM_UI_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/
 list(APPEND CPPTERM_SOURCES ${CPPTERM_UI_SOURCES})
 file(GLOB CPPTERM_HEADERS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/models/*.h"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/storage/*.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/persistence/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/app/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.h"
@@ -142,11 +142,9 @@ if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core_test.c
     tests/core_test.cpp
     src/models/model.cpp
     src/models/demo_seed.cpp
-    src/storage/vault.cpp
-    src/storage/vault_crypto.cpp
-    src/storage/credential_store.cpp
-  src/storage/vault_crypto.cpp
-  src/storage/credential_store.cpp
+    src/persistence/vault.cpp
+    src/persistence/vault_crypto.cpp
+    src/persistence/credential_store.cpp
     src/core/vt.cpp
     src/core/ssh.cpp
     src/core/json.cpp

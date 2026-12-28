@@ -7,7 +7,7 @@ render).
 ## Front-end and platform integration
 
 CppTerm's presentation layer is built on **Qt 6 Widgets** while keeping the shared immediate-mode
-UI (`src/ui`), application layer (`src/app`), models (`src/models`), storage (`src/storage`) and core engine (`src/core`), with Qt adapters in `src/platform/qt/`. The `Gfx` interface has a single Qt `QPainter` implementation (`src/platform/qt/gfx_qt.cpp`); the earlier GDI+ backend was removed.
+UI (`src/ui`), application layer (`src/app`), models (`src/models`), persistence (`src/persistence`) and core engine (`src/core`), with Qt adapters in `src/platform/qt/`. The `Gfx` interface has a single Qt `QPainter` implementation (`src/platform/qt/gfx_qt.cpp`); the earlier GDI+ backend was removed.
 
 | Capability | Status | Notes |
 |---|---|---|

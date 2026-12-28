@@ -139,7 +139,7 @@ open build-qt/cppterm.app
   (list/generate/import), known hosts (list/delete confirm), unknown host key / key mismatch
   modals, snippets, forwarding (list/new rule), import/export (pick/preview/done/export-ready/
   plain), settings, command palette (empty and quick-connect), and the Split menu.
-- **Real local vault** (`src/storage/vault.cpp`): the same SQLite schema (`user_version = 1`,
+- **Real local vault** (`src/persistence/vault.cpp`): the same SQLite schema (`user_version = 1`,
   WAL, FK, `secure_delete`), same Argon2id parameters (64 MiB, 3 iterations, 1 lane) and
   XChaCha20-Poly1305 sealed-blob layout/AAD as `rustyterm-vault` 0.2.1. Existing Rust-created
   `vault.db` files open in CppTerm and vice versa. Host passwords, private keys and passphrases
@@ -201,7 +201,7 @@ live Settings yet, generated keys are unencrypted, and live transfer progress is
 | Qt platform layer | `src/platform/qt/platform_qt.cpp` | Clipboard, paths, system theme, native file dialogs, URL opening, Windows title-bar colouring (DWM). |
 | Application | `src/app/*` | `App` state/controller, actions, live vault/SSH/SFTP wiring, state types (`app.*`, `live.*`, `actions.cpp`, `state.h`). |
 | Models | `src/models/*` | One header per entity (`host.h`, `group.h`, `ssh_key.h`, `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` + `demo_seed.cpp`, `demo_terminal.*`; `model.h` is an umbrella include. No SQL/UI. |
-| Storage | `src/storage/*` | `vault.{h,cpp}` SQLite schema/SQL/CRUD facade, `vault_crypto.{h,cpp}` (Argon2id, XChaCha20-Poly1305, Ed25519, fingerprints), `credential_store.{h,cpp}` (OS credential store), `win_utf8.h`. |
+| Persistence | `src/persistence/*` | `vault.{h,cpp}` SQLite schema/SQL/CRUD facade, `vault_crypto.{h,cpp}` (Argon2id, XChaCha20-Poly1305, Ed25519, fingerprints), `credential_store.{h,cpp}` (OS credential store), `win_utf8.h`. |
 | Core engine | `src/core/*` | libssh2 SSH/SFTP (`ssh`), VT emulator (`vt`), Qt JSON/UTF-8 helpers (`json`), signed auto-updater (`updater`), POSIX/WinSock compatibility (`net_compat.h`). |
 | UI | `src/ui/*` | Immediate-mode widgets (`ui.*`, `icons.*`) and every screen/overlay (`auth`, `shell`, `terminal_view`, `sftp`, `palette`, etc.). |
 | Platform | `src/platform/*` | Design tokens (`theme.h`), `Gfx` drawing interface (`gfx.h`), platform abstraction (`platform.h`); Qt 6 implementation in `src/platform/qt/`. |
@@ -218,7 +218,7 @@ included) to debug any black-window report.
 Cross-platform source notes:
 
 - `src/core/net_compat.h` — WinSock / BSD socket shim used by `ssh.cpp`.
-- `src/storage/vault.cpp` — Win32 paths/credential manager guarded by `_WIN32`; CppTerm data
+- `src/persistence/vault.cpp` — Win32 paths/credential manager guarded by `_WIN32`; CppTerm data
   directory with one-time migration from the pre-rename `RustyTerm` directory; POSIX
   credential-file fallback.
 - `src/app/live.cpp` — portable local paths, `/` + `\` home parsing, platform clipboard/theme/paths;
@@ -250,7 +250,7 @@ demo service names, file names, paths).
 
 ## Formatting and conventions
 
-- Source layout: `src/models` (domain entities/DTOs + demo terminal model), `src/storage`
+- Source layout: `src/models` (domain entities/DTOs + demo terminal model), `src/persistence`
   (SQLite/SQL + vault encryption repository), `src/core` (SSH/SFTP, VT, JSON, updater, socket
   compatibility), `src/app` (application state/use cases), `src/ui` (immediate-mode widgets and
   screens) and `src/platform` (shared interfaces/tokens + Qt 6 adapters under
@@ -262,7 +262,7 @@ demo service names, file names, paths).
   `clang-format`, e.g. `python -m pip install clang-format`).
 - `.editorconfig` enforces UTF-8, LF, final newline and 4-space indentation for C++ (2 spaces for
   Markdown/CMake/JSON).
-- Includes use paths relative to `src/` (`models/...`, `storage/...`, `app/...`, `core/...`,
+- Includes use paths relative to `src/` (`models/...`, `persistence/...`, `app/...`, `core/...`,
   `ui/...`, `platform/...`); the only include directory is `src/` (including Qt GUI tests).
 - Prefer existing library facilities over private reimplementations: JSON through Qt
   `QJsonDocument`/`QJsonObject` (`core/json.h` is only a UTF-8/`QJsonValue` convenience layer),
@@ -405,7 +405,7 @@ CMakeLists.txt           cross-platform Qt 6 target `cppterm`, core_test, live_f
 src/models/              entity headers (host.h, group.h, ssh_key.h, known_host.h, snippet.h,
                          port_forward.h, file_entry.h), demo_data.h + demo_seed.cpp, model.cpp
                          helpers, demo_terminal.h/.cpp, umbrella model.h; no SQL or UI
-src/storage/             vault.h/.cpp (Vault facade + SQLite schema/SQL/CRUD), vault_crypto.h/.cpp
+src/persistence/             vault.h/.cpp (Vault facade + SQLite schema/SQL/CRUD), vault_crypto.h/.cpp
                          (Argon2id/XChaCha20/Ed25519/fingerprints), credential_store.h/.cpp
                          (Windows Credential Manager / POSIX 0600 file), win_utf8.h
 src/core/                engines: ssh.* (libssh2 transport, PTY shell I/O thread, SFTP, LocalForwarder),
