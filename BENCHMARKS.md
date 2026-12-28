@@ -26,7 +26,7 @@ below remains the 2026-12-27 isolated-copy comparison.
 | Desktop executable | **2,721,310 B (2.60 MiB)** | 23,526,912 B (22.44 MiB) |
 | Single-file bundle (`dist\CppTerm-0.2.1-x64.exe`, LZMA2 + x86 BCJ + launcher) | **25,481,484 B (24.30 MiB, 1 file; 51 payload files)** | 22.44 MiB (single exe) |
 | Runtime payload (exe + required DLLs + assets) | **91,832,476 B (87.58 MiB, 53 files incl. `.qt` metadata; 51 distribution files)** | 22.44 MiB (single exe) |
-| Source files (app code) | **46 files** (`src/**` + `qt/**`) | 105 files (`apps/**`, `crates/**`) |
+| Source files (app code) | **46 files** (`src/**`) | 105 files (`apps/**`, `crates/**`) |
 | Source lines (non-empty; total in parentheses) | **23,153** (24,584) | 67,236 (71,557) |
 | Source bytes (app code) | **949,333 B (0.91 MiB)** | 2,559,835 B (2.44 MiB) |
 | Test harness kept in tree | 4 files / 1,551 lines / 73,826 B | colocated in Rust crates |

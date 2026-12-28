@@ -18,8 +18,8 @@ if (-not $candidates) {
 }
 $clangFormat = $candidates[0]
 
-$files = @(Get-ChildItem src, qt, tests, tools -Recurse -File -Include *.cpp, *.h | Sort-Object FullName)
-if ($files.Count -eq 0) { throw "No C++ sources found under src/, qt/, tests/, tools/." }
+$files = @(Get-ChildItem src, tests, tools -Recurse -File -Include *.cpp, *.h | Sort-Object FullName)
+if ($files.Count -eq 0) { throw "No C++ sources found under src/, tests/, tools/." }
 
 if ($Check) {
     & $clangFormat --dry-run --Werror @($files.FullName)

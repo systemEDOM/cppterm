@@ -1,5 +1,5 @@
 // Small OS-integration surface used by the UI and live layer, implemented with Qt in
-// qt/platform_qt.cpp (clipboard, paths, theme, dialogs, URLs, native title bar).
+// src/platform/qt/platform_qt.cpp (clipboard, paths, theme, dialogs, URLs, native title bar).
 #pragma once
 #include <string>
 #include <vector>

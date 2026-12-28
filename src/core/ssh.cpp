@@ -2,7 +2,7 @@
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 #include "core/ssh.h"
-#include "core/vault.h"
+#include "storage/vault.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>

@@ -1,7 +1,7 @@
-// CppTerm graphics interface (implemented by the Qt QPainter backend in qt/gfx_qt.cpp).
+// CppTerm graphics interface (implemented by the Qt QPainter backend in src/platform/qt/gfx_qt.cpp).
 // All coordinates are logical pixels; a scale transform handles HiDPI and 2x snapshots.
 #pragma once
-#include "common/theme.h"
+#include "platform/theme.h"
 #include <string>
 #include <vector>
 #include <memory>

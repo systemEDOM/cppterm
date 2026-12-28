@@ -1,4 +1,4 @@
-#include "app/model.h"
+#include "models/model.h"
 #include <QUuid>
 #include <chrono>
 #include <cstdio>

@@ -2,7 +2,7 @@
 // or raster rendering of the CppTerm UI. Reuses the complete application, paint and backend layers.
 #include "app_qt.h"
 #include "core/updater.h"
-#include "core/vault.h"
+#include "storage/vault.h"
 
 #include <QApplication>
 #include <QIcon>

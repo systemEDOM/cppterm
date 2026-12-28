@@ -1,4 +1,4 @@
-#include "core/vault.h"
+#include "storage/vault.h"
 #include <sodium.h>
 #include <sqlite3.h>
 #ifdef _WIN32

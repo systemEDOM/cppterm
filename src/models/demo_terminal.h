@@ -1,6 +1,6 @@
 // Demo terminal model: canned shell transcript + editable prompt line.
 #pragma once
-#include "common/theme.h"
+#include "platform/theme.h"
 #include <string>
 #include <vector>
 #include <optional>

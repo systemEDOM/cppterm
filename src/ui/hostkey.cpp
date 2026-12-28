@@ -2,7 +2,7 @@
 // deliberate flow when a server presents a key that differs from the trusted one.
 // Mirrors apps/desktop/src/ui/hostkey.rs + hostkey_* handlers in state.rs/actions.rs.
 #include "app/app.h"
-#include "common/platform.h"
+#include "platform/platform.h"
 #include <algorithm>
 #include <cctype>
 #include <cstring>

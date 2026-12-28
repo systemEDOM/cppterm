@@ -6,7 +6,7 @@
 #include <optional>
 #include <array>
 #include <cstdint>
-#include "app/model.h"
+#include "models/model.h"
 #include "core/json.h"
 
 struct sqlite3;

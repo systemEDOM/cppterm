@@ -1,5 +1,5 @@
 // Qt implementation of platform.h: native clipboard, paths, system theme, file dialogs, URLs, IME.
-#include "common/platform.h"
+#include "platform/platform.h"
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QStyleHints>

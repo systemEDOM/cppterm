@@ -1,4 +1,4 @@
-#include "app/demo_terminal.h"
+#include "models/demo_terminal.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>

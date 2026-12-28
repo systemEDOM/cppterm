@@ -1,5 +1,5 @@
 #include "core/ssh.h"
-#include "core/vault.h"
+#include "storage/vault.h"
 #include <cstdio>
 #include <thread>
 #include <chrono>

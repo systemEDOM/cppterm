@@ -7,7 +7,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
-#include "app/model.h"
+#include "models/model.h"
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 

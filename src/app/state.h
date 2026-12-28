@@ -1,8 +1,8 @@
 // UI + domain state for the CppTerm C++ application.
 #pragma once
-#include "app/model.h"
-#include "app/demo_terminal.h"
-#include "common/theme.h"
+#include "models/model.h"
+#include "models/demo_terminal.h"
+#include "platform/theme.h"
 #include <set>
 #include <optional>
 #include <map>

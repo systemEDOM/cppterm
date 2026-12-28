@@ -1,6 +1,6 @@
 #include "app/live.h"
 #include "app/app.h"
-#include "common/platform.h"
+#include "platform/platform.h"
 #include <QCoreApplication>
 #include <QtCore/qnamespace.h>
 #include <sodium.h>

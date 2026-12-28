@@ -1,6 +1,6 @@
 // Immediate-mode UI helper layer: hit testing, focus, inputs and shared CppTerm widgets.
 #pragma once
-#include "common/gfx.h"
+#include "platform/gfx.h"
 #include "ui/icons.h"
 #include <map>
 #include <vector>

@@ -114,7 +114,7 @@ open build-qt/cppterm.app
 
 ## What is implemented
 
-- **Qt 6 Widgets front-end** (`qt/`): raster `QWidget` canvas by default (works on every
+- **Qt 6 Widgets front-end** (`src/platform/qt/`): raster `QWidget` canvas by default (works on every
   desktop/session, lowest RAM, fastest startup) and an optional GPU-backed `QOpenGLWidget`
   canvas painted through `QPainter` (vsync swap interval 1), selected by `--render gl` or
   `CPPTERM_RENDER=gl`. If OpenGL cannot initialize or no frame gets presented, the app falls
@@ -139,7 +139,7 @@ open build-qt/cppterm.app
   (list/generate/import), known hosts (list/delete confirm), unknown host key / key mismatch
   modals, snippets, forwarding (list/new rule), import/export (pick/preview/done/export-ready/
   plain), settings, command palette (empty and quick-connect), and the Split menu.
-- **Real local vault** (`src/core/vault.cpp`): the same SQLite schema (`user_version = 1`,
+- **Real local vault** (`src/storage/vault.cpp`): the same SQLite schema (`user_version = 1`,
   WAL, FK, `secure_delete`), same Argon2id parameters (64 MiB, 3 iterations, 1 lane) and
   XChaCha20-Poly1305 sealed-blob layout/AAD as `rustyterm-vault` 0.2.1. Existing Rust-created
   `vault.db` files open in CppTerm and vice versa. Host passwords, private keys and passphrases
@@ -195,14 +195,16 @@ live Settings yet, generated keys are unencrypted, and live transfer progress is
 
 | Piece | File | Notes |
 |---|---|---|
-| Window + CLI | `qt/main_qt.cpp` | `QApplication`, raster/`QOpenGLWidget` selection (raster default, GL opt-in) with watchdog fallback, 16 ms `PreciseTimer`, theme change tracking, brand-navy title bar, diagnostics log, `--scene`, `--snap`, `--shot`, `--bench-frames`, `--size`, `--scale`, `--demo`, `--live`, `--render`. |
-| Canvas + controller | `qt/app_qt.h` | Maps Qt mouse/wheel/key/IME events to `Ui`/`App`, drives `QVariantAnimation` overlay/toast transitions, I-beam cursor, render loop. Reused by `tests/qt_ui_test.cpp`. |
-| Qt `Gfx` backend | `qt/gfx_qt.cpp` | `QPainter` implementation of the shared `Gfx` API: bundled font loading, point-size mapping for fractional pixel sizes, wrapping/ellipsis, cached fonts/metrics/SVG paths/text layouts/elisions, direct `drawRoundedRect`, PNG export. |
-| Qt platform layer | `qt/platform_qt.cpp` | Clipboard, paths, system theme, native file dialogs, URL opening, Windows title-bar colouring (DWM). |
-| Application | `src/app/*` | `App` state/controller, actions, live vault/SSH/SFTP wiring, model/demo data, state types. |
+| Window + CLI | `src/platform/qt/main_qt.cpp` | `QApplication`, raster/`QOpenGLWidget` selection (raster default, GL opt-in) with watchdog fallback, 16 ms `PreciseTimer`, theme change tracking, brand-navy title bar, diagnostics log, `--scene`, `--snap`, `--shot`, `--bench-frames`, `--size`, `--scale`, `--demo`, `--live`, `--render`. |
+| Canvas + controller | `src/platform/qt/app_qt.h` | Maps Qt mouse/wheel/key/IME events to `Ui`/`App`, drives `QVariantAnimation` overlay/toast transitions, I-beam cursor, render loop. Reused by `tests/qt_ui_test.cpp`. |
+| Qt `Gfx` backend | `src/platform/qt/gfx_qt.cpp` | `QPainter` implementation of the shared `Gfx` API: bundled font loading, point-size mapping for fractional pixel sizes, wrapping/ellipsis, cached fonts/metrics/SVG paths/text layouts/elisions, direct `drawRoundedRect`, PNG export. |
+| Qt platform layer | `src/platform/qt/platform_qt.cpp` | Clipboard, paths, system theme, native file dialogs, URL opening, Windows title-bar colouring (DWM). |
+| Application | `src/app/*` | `App` state/controller, actions, live vault/SSH/SFTP wiring, state types (`app.*`, `live.*`, `actions.cpp`, `state.h`). |
+| Models | `src/models/*` | Domain entities/DTO structs (`Host`, `Group`, `SshKey`, ... in `model.h`), demo seed data (`model.cpp`) and demo terminal/session model (`demo_terminal.*`). No SQL/UI. |
+| Storage | `src/storage/*` | SQLite vault schema/SQL, Argon2id + XChaCha20-Poly1305 sealing, keychain integration and persistence API (`vault.*`). |
+| Core engine | `src/core/*` | libssh2 SSH/SFTP (`ssh`), VT emulator (`vt`), Qt JSON/UTF-8 helpers (`json`), signed auto-updater (`updater`), POSIX/WinSock compatibility (`net_compat.h`). |
 | UI | `src/ui/*` | Immediate-mode widgets (`ui.*`, `icons.*`) and every screen/overlay (`auth`, `shell`, `terminal_view`, `sftp`, `palette`, etc.). |
-| Core engine | `src/core/*` | SQLite vault/crypto (`vault`), libssh2 SSH/SFTP (`ssh`), VT emulator (`vt`), Qt JSON/UTF-8 helpers (`json`), signed auto-updater (`updater`), POSIX/WinSock compatibility (`net_compat.h`). |
-| Common | `src/common/*` | Design tokens (`theme.h`), `Gfx` drawing interface (`gfx.h`), platform abstraction (`platform.h`). |
+| Platform | `src/platform/*` | Design tokens (`theme.h`), `Gfx` drawing interface (`gfx.h`), platform abstraction (`platform.h`); Qt 6 implementation in `src/platform/qt/`. |
 
 **First-frame reliability (black-window fix):** the default raster canvas paints through Qt's
 normal backing store and has no OpenGL dependency. For the opt-in GL canvas, some drivers leave
@@ -216,7 +218,7 @@ included) to debug any black-window report.
 Cross-platform source notes:
 
 - `src/core/net_compat.h` — WinSock / BSD socket shim used by `ssh.cpp`.
-- `src/core/vault.cpp` — Win32 paths/credential manager guarded by `_WIN32`; CppTerm data
+- `src/storage/vault.cpp` — Win32 paths/credential manager guarded by `_WIN32`; CppTerm data
   directory with one-time migration from the pre-rename `RustyTerm` directory; POSIX
   credential-file fallback.
 - `src/app/live.cpp` — portable local paths, `/` + `\` home parsing, platform clipboard/theme/paths;
@@ -248,19 +250,20 @@ demo service names, file names, paths).
 
 ## Formatting and conventions
 
-- Source layout: `src/app` (application/state/domain), `src/core` (engine: vault, SSH/SFTP, VT,
-  JSON, socket compatibility), `src/ui` (immediate-mode widgets and screens), `src/common`
-  (shared interfaces/tokens: `gfx.h`, `platform.h`, `theme.h`) and `qt/` (Qt 6
-  presentation/platform layer). The Win32/GDI+ front-end was removed; only Windows-specific
-  blocks inside the cross-platform Qt/backend sources remain.
+- Source layout: `src/models` (domain entities/DTOs + demo terminal model), `src/storage`
+  (SQLite/SQL + vault encryption repository), `src/core` (SSH/SFTP, VT, JSON, updater, socket
+  compatibility), `src/app` (application state/use cases), `src/ui` (immediate-mode widgets and
+  screens) and `src/platform` (shared interfaces/tokens + Qt 6 adapters under
+  `src/platform/qt/`). See `docs/ARCHITECTURE.md` for the layer map. The Win32/GDI+ front-end
+  was removed; only Windows-specific blocks inside the cross-platform Qt/backend sources remain.
 - **clang-format** (`.clang-format`): LLVM base, 4-space indentation, 120-column limit,
   attached braces, left-aligned pointers, indented case labels, no single-line `if` statements.
   Run `.\scripts\format.ps1` to format and `.\scripts\format.ps1 -Check` to verify (uses
   `clang-format`, e.g. `python -m pip install clang-format`).
 - `.editorconfig` enforces UTF-8, LF, final newline and 4-space indentation for C++ (2 spaces for
   Markdown/CMake/JSON).
-- Includes use paths relative to `src/` (`app/...`, `core/...`, `ui/...`, `common/...`); the only
-  include directory is `src/` (plus `qt/` for the Qt GUI test).
+- Includes use paths relative to `src/` (`models/...`, `storage/...`, `app/...`, `core/...`,
+  `ui/...`, `platform/...`); the only include directory is `src/` (including Qt GUI tests).
 - Prefer existing library facilities over private reimplementations: JSON through Qt
   `QJsonDocument`/`QJsonObject` (`core/json.h` is only a UTF-8/`QJsonValue` convenience layer),
   base64/hex through `QByteArray`, UUIDs through `QUuid`, key codes through `Qt::Key`.
@@ -399,24 +402,25 @@ incremental 227.6–256.4 s; Blood release cold 38.6 s / incremental 7.5–7.9 s
 ```
 .github/workflows/       release.yml: tag-driven Windows/Linux/macOS builds, tests, packaging, Ed25519 signing, GitHub Release
 CMakeLists.txt           cross-platform Qt 6 target `cppterm`, core_test, live_flow_qt_test, qt_ui_test
-qt/main_qt.cpp           Qt window/CLI, raster/GL selection + watchdog fallback, timer, theme, title bar, log
-qt/app_qt.h              RasterCanvas/GlCanvas + CanvasController (input mapping, animations, cursor)
-qt/gfx_qt.cpp            QPainter Gfx backend (fonts, path parser + cache, text layout cache, PNG)
-qt/platform_qt.cpp       Qt clipboard/paths/theme/dialogs/URLs, Windows DWM title bar colours
+src/models/              entities/DTOs + seed/demo data: model.h/.cpp (`Host`, `Group`, `SshKey`, ...),
+                         demo_terminal.h/.cpp (canned terminal/session model); no SQL or UI
+src/storage/             SQLite + SQL + crypto repository: vault.h/.cpp (schema, Argon2id,
+                         XChaCha20-Poly1305, keychain, load/save/delete hosts/keys/snippets/...)
+src/core/                engines: ssh.* (libssh2 transport, PTY shell I/O thread, SFTP, LocalForwarder),
+                         vt.* (VT emulator), json.* (UTF-8 helpers over Qt QJsonDocument/QByteArray),
+                         updater.* (GitHub Releases check, Ed25519/SHA-256 verification,
+                         stage/apply/rollback, state), net_compat.h (WinSock/POSIX sockets)
 src/app/                 application layer: app.h/.cpp (state, scenes, dispatch), actions.cpp,
-                         live.h/.cpp (real vault/SSH/SFTP wiring), model.h/.cpp + demo_terminal.*,
-                         state.h
-src/core/                engine: vault.* (SQLite + Argon2id + XChaCha20-Poly1305), ssh.* (libssh2
-                         transport, PTY shell I/O thread, SFTP, LocalForwarder), vt.* (VT emulator),
-                         json.* (UTF-8 helpers over Qt QJsonDocument/QByteArray), updater.* (GitHub Releases check,
-                         Ed25519/SHA-256 verification, stage/apply/rollback, state), net_compat.h (WinSock/POSIX sockets)
+                         live.h/.cpp (real vault/SSH/SFTP wiring), state.h
 src/ui/                  immediate-mode UI: ui.h/.cpp, icons.h/.cpp, and every screen/overlay
                          (auth, shell, terminal_view, sftp, palette, settings, keys, snippets,
                          forwarding, host_editor, hostkey, ie, split_menu)
-src/common/              shared contracts/tokens: theme.h, gfx.h, platform.h
+src/platform/            shared contracts/tokens: theme.h, gfx.h, platform.h
+  qt/                    Qt 6 adapters: main_qt.cpp (window/CLI), app_qt.h (Canvas/Controller),
+                         gfx_qt.cpp (QPainter Gfx backend), platform_qt.cpp (clipboard/paths/dialogs/DWM)
 assets/                  bundled OFL fonts, branding, licenses (from the Rust project)
 snapshots/               all 33 CppTerm scene renders (Qt backend, 1280x800@2x)
-docs/                    PARITY.md, UPDATER.md, COMPARISON-BLOOD.md
+docs/                    ARCHITECTURE.md, PARITY.md, UPDATER.md, COMPARISON-BLOOD.md
 tests/                   core_test.cpp, live_flow_test.cpp, qt_ui_test.cpp, ssh_probe.cpp
 tools/                   sfx_stub.cpp/.rc + sfx_pack.cpp (LZMA single-file launcher + packer)
 scripts/                 build-qt, test_qt, bench_qt, pack_single_exe, package-linux.sh, package-macos.sh, sign-release.mjs, format

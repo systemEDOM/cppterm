@@ -1,6 +1,6 @@
 // Keychain and Known hosts overlays (immediate-mode Qt implementation).
 #include "app/app.h"
-#include "common/platform.h"
+#include "platform/platform.h"
 #include <algorithm>
 #include <cctype>
 #include <cstring>

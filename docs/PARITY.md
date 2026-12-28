@@ -7,11 +7,11 @@ render).
 ## Front-end and platform integration
 
 CppTerm's presentation layer is built on **Qt 6 Widgets** while keeping the shared immediate-mode
-UI (`src/ui`), application layer (`src/app`) and core engine (`src/core`). The `Gfx` interface has a single Qt `QPainter` implementation (`qt/gfx_qt.cpp`); the earlier GDI+ backend was removed.
+UI (`src/ui`), application layer (`src/app`), models (`src/models`), storage (`src/storage`) and core engine (`src/core`), with Qt adapters in `src/platform/qt/`. The `Gfx` interface has a single Qt `QPainter` implementation (`src/platform/qt/gfx_qt.cpp`); the earlier GDI+ backend was removed.
 
 | Capability | Status | Notes |
 |---|---|---|
-| Qt 6 Widgets front-end (`qt/main_qt.cpp`, `qt/app_qt.h`) | **Yes** | Native Qt window, `QApplication` event loop, high-DPI scaling (`PassThrough`), window icon. |
+| Qt 6 Widgets front-end (`src/platform/qt/main_qt.cpp`, `src/platform/qt/app_qt.h`) | **Yes** | Native Qt window, `QApplication` event loop, high-DPI scaling (`PassThrough`), window icon. |
 | Rendering canvases | **Yes** | Default: raster `QWidget` canvas (works on every desktop/session, lowest RAM, fastest startup). GPU: `QOpenGLWidget` + `QPainter` via `--render gl` or `CPPTERM_RENDER=gl` (tested; loads the platform OpenGL driver). After `show()` the canvas is kicked to repaint at 0/80/250 ms, and a 900 ms watchdog falls back to raster unless `QOpenGLWidget::frameSwapped` reported a presented frame. Startup/canvas/Qt-warning diagnostics are written to `%TEMP%\cppterm-ui.log`. |
 | Smooth animations | **Yes** | Scope overlays + dialogs fade in (170 ms `OutCubic` alpha via `Gfx::pushLayer`), toasts fade and slide in (200 ms, 12 px). Driven by `QVariantAnimation`; skipped in snapshot/headless mode. |
 | Hover / scrolling | **Yes** | Hover updates on mouse-move without waiting for the live poll; wheel scrolling uses `Ui::onWheel`. |

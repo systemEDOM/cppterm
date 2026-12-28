@@ -1,5 +1,5 @@
 #pragma once
-#include "common/gfx.h"
+#include "platform/gfx.h"
 
 enum class Icon {
     Terminal,

@@ -4,7 +4,7 @@
 #pragma once
 #include "app/app.h"
 #include "app/live.h"
-#include "common/platform.h"
+#include "platform/platform.h"
 
 #include <QApplication>
 #include <QWidget>

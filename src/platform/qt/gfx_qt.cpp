@@ -1,6 +1,6 @@
 // Qt 6 (QPainter on QOpenGLWidget or raster QWidget/QImage) backend for the Gfx drawing API.
 // Implements the logical-coordinate drawing surface shared by the whole UI.
-#include "common/gfx.h"
+#include "platform/gfx.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QImage>

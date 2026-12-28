@@ -20,28 +20,31 @@ pkg_check_modules(LIBSSH2 REQUIRED IMPORTED_TARGET libssh2)
 
 set(CPPTERM_SOURCES
   src/app/app.cpp
-  src/app/model.cpp
-  src/app/demo_terminal.cpp
+  src/models/model.cpp
+  src/models/demo_terminal.cpp
   src/ui/ui.cpp
   src/ui/icons.cpp
   src/app/actions.cpp
   src/app/live.cpp
   src/core/json.cpp
   src/core/updater.cpp
-  src/core/vault.cpp
+  src/storage/vault.cpp
   src/core/vt.cpp
   src/core/ssh.cpp
-  qt/gfx_qt.cpp
-  qt/main_qt.cpp
-  qt/platform_qt.cpp
+  src/platform/qt/gfx_qt.cpp
+  src/platform/qt/main_qt.cpp
+  src/platform/qt/platform_qt.cpp
 )
 file(GLOB CPPTERM_UI_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp")
 list(APPEND CPPTERM_SOURCES ${CPPTERM_UI_SOURCES})
 file(GLOB CPPTERM_HEADERS CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/models/*.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/storage/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/app/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.h"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/common/*.h")
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/*.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/qt/*.h")
 
 if(WIN32)
   # Embed the app icon and version metadata in cppterm.exe so Explorer and Task Manager
@@ -87,7 +90,7 @@ endif()
 option(CPPTERM_BUILD_TESTS "Build headless Qt test executables" ON)
 if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_flow_test.cpp")
   set(CPPTERM_TEST_SOURCES ${CPPTERM_SOURCES})
-  list(REMOVE_ITEM CPPTERM_TEST_SOURCES "qt/main_qt.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/qt/main_qt.cpp")
+  list(REMOVE_ITEM CPPTERM_TEST_SOURCES "src/platform/qt/main_qt.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/qt/main_qt.cpp")
   add_executable(live_flow_qt_test ${CPPTERM_TEST_SOURCES} tests/live_flow_test.cpp)
   target_include_directories(live_flow_qt_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_definitions(live_flow_qt_test PRIVATE UNICODE _UNICODE NOMINMAX CPPTERM_VERSION="${PROJECT_VERSION}")
@@ -104,9 +107,9 @@ endif()
 if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/qt_ui_test.cpp")
   find_package(Qt6 6.2 REQUIRED COMPONENTS Test)
   set(CPPTERM_GUI_TEST_SOURCES ${CPPTERM_SOURCES})
-  list(REMOVE_ITEM CPPTERM_GUI_TEST_SOURCES "qt/main_qt.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/qt/main_qt.cpp")
+  list(REMOVE_ITEM CPPTERM_GUI_TEST_SOURCES "src/platform/qt/main_qt.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/qt/main_qt.cpp")
   add_executable(qt_ui_test ${CPPTERM_GUI_TEST_SOURCES} tests/qt_ui_test.cpp)
-  target_include_directories(qt_ui_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/qt")
+  target_include_directories(qt_ui_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_definitions(qt_ui_test PRIVATE UNICODE _UNICODE NOMINMAX CPPTERM_VERSION="${PROJECT_VERSION}")
   target_link_libraries(qt_ui_test PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Test
@@ -133,8 +136,8 @@ endif()
 if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core_test.cpp")
   add_executable(core_test
     tests/core_test.cpp
-    src/app/model.cpp
-    src/core/vault.cpp
+    src/models/model.cpp
+    src/storage/vault.cpp
     src/core/vt.cpp
     src/core/ssh.cpp
     src/core/json.cpp

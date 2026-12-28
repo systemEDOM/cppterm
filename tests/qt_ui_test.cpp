@@ -1,6 +1,6 @@
 // In-process GUI smoke test for the Qt front-end: real QWidget/QOpenGLWidget window, real Qt input
 // events, hover repaint, clipboard, IME commit, overlay + toast animations and frame output.
-#include "app_qt.h"
+#include "platform/qt/app_qt.h"
 #include <QApplication>
 #include <QTest>
 #include <QClipboard>
