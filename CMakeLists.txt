@@ -136,10 +136,18 @@ if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core_test.c
   endif()
 endif()
 
-# Stage assets next to the binary (font files, branding icons).
-add_custom_command(TARGET cppterm POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:cppterm>/assets"
-)
+# Stage assets next to the binary (font files, branding icons). On macOS put them in the
+# bundle's Resources directory (files under Contents/MacOS are treated as nested code by codesign).
+if(APPLE)
+  add_custom_command(TARGET cppterm POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:cppterm>/Resources/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_BUNDLE_CONTENT_DIR:cppterm>/Resources/assets"
+  )
+else()
+  add_custom_command(TARGET cppterm POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:cppterm>/assets"
+  )
+endif()
 
 # Windows: copy non-Qt runtime DLLs and let windeployqt assemble the Qt runtime when available.
 if(WIN32 AND MINGW)

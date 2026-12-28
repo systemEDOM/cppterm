@@ -69,8 +69,8 @@ inline double monoNow() {
 inline std::string findAssetsDir() {
     QStringList candidates;
     const QString appDir = QCoreApplication::applicationDirPath();
-    candidates << appDir + "/assets" << appDir + "/../assets" << appDir + "/../../assets" << appDir + "/../../../assets"
-               << QDir::currentPath() + "/assets";
+    candidates << appDir + "/assets" << appDir + "/../Resources/assets" << appDir + "/../assets"
+               << appDir + "/../../assets" << appDir + "/../../../assets" << QDir::currentPath() + "/assets";
     for (const QString& c : candidates) {
         if (QFileInfo::exists(c + "/fonts/Montserrat-Bold.ttf"))
             return QDir(c).absolutePath().toStdString();

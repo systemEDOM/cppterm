@@ -403,6 +403,34 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: bash scripts/package-macos.sh "$VERSION"
 
+      - name: Smoke test macOS bundle
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP="$(ls dist/CppTerm-"${VERSION}"-macos-*.zip | head -n 1)"
+          test -s "$ZIP"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          ditto -x -k "$ZIP" "$TMP"
+          APP="$TMP/cppterm.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          echo "--- otool -L main executable:"
+          otool -L "$APP/Contents/MacOS/cppterm"
+          if otool -L "$APP/Contents/MacOS/cppterm" | grep -Eq '/(opt/homebrew|usr/local)/'; then
+            echo "::error::macOS app still references Homebrew/usr-local libraries"
+            exit 1
+          fi
+          if otool -L "$APP/Contents/PlugIns/platforms/libqcocoa.dylib" | grep -Eq '/(opt/homebrew|usr/local)/'; then
+            echo "::error::macOS cocoa plugin still references Homebrew/usr-local libraries"
+            exit 1
+          fi
+          test -f "$APP/Contents/Resources/assets/fonts/Montserrat-Bold.ttf"
+          unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH LD_LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH || true
+          "$APP/Contents/MacOS/cppterm" --scene workspace --snap "$TMP/smoke.png" --size 640x400 --scale 1
+          test -s "$TMP/smoke.png"
+          echo "macOS smoke test passed: smoke.png $(stat -f%z "$TMP/smoke.png") bytes"
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:

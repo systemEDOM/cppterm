@@ -11,7 +11,7 @@
 
 constexpr const char* DEMO_PASSWORD = "demo";
 #ifndef CPPTERM_VERSION
-#define CPPTERM_VERSION "0.2.1"
+#define CPPTERM_VERSION "0.2.2"
 #endif
 constexpr const char* CURRENT_VERSION = CPPTERM_VERSION;
 constexpr float FILES_DOCK_MIN_W = 1100.0f;
