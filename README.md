@@ -200,8 +200,8 @@ live Settings yet, generated keys are unencrypted, and live transfer progress is
 | Qt `Gfx` backend | `src/platform/qt/gfx_qt.cpp` | `QPainter` implementation of the shared `Gfx` API: bundled font loading, point-size mapping for fractional pixel sizes, wrapping/ellipsis, cached fonts/metrics/SVG paths/text layouts/elisions, direct `drawRoundedRect`, PNG export. |
 | Qt platform layer | `src/platform/qt/platform_qt.cpp` | Clipboard, paths, system theme, native file dialogs, URL opening, Windows title-bar colouring (DWM). |
 | Application | `src/app/*` | `App` state/controller, actions, live vault/SSH/SFTP wiring, state types (`app.*`, `live.*`, `actions.cpp`, `state.h`). |
-| Models | `src/models/*` | Domain entities/DTO structs (`Host`, `Group`, `SshKey`, ... in `model.h`), demo seed data (`model.cpp`) and demo terminal/session model (`demo_terminal.*`). No SQL/UI. |
-| Storage | `src/storage/*` | SQLite vault schema/SQL, Argon2id + XChaCha20-Poly1305 sealing, keychain integration and persistence API (`vault.*`). |
+| Models | `src/models/*` | One header per entity (`host.h`, `group.h`, `ssh_key.h`, `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` + `demo_seed.cpp`, `demo_terminal.*`; `model.h` is an umbrella include. No SQL/UI. |
+| Storage | `src/storage/*` | `vault.{h,cpp}` SQLite schema/SQL/CRUD facade, `vault_crypto.{h,cpp}` (Argon2id, XChaCha20-Poly1305, Ed25519, fingerprints), `credential_store.{h,cpp}` (OS credential store), `win_utf8.h`. |
 | Core engine | `src/core/*` | libssh2 SSH/SFTP (`ssh`), VT emulator (`vt`), Qt JSON/UTF-8 helpers (`json`), signed auto-updater (`updater`), POSIX/WinSock compatibility (`net_compat.h`). |
 | UI | `src/ui/*` | Immediate-mode widgets (`ui.*`, `icons.*`) and every screen/overlay (`auth`, `shell`, `terminal_view`, `sftp`, `palette`, etc.). |
 | Platform | `src/platform/*` | Design tokens (`theme.h`), `Gfx` drawing interface (`gfx.h`), platform abstraction (`platform.h`); Qt 6 implementation in `src/platform/qt/`. |
@@ -402,10 +402,12 @@ incremental 227.6–256.4 s; Blood release cold 38.6 s / incremental 7.5–7.9 s
 ```
 .github/workflows/       release.yml: tag-driven Windows/Linux/macOS builds, tests, packaging, Ed25519 signing, GitHub Release
 CMakeLists.txt           cross-platform Qt 6 target `cppterm`, core_test, live_flow_qt_test, qt_ui_test
-src/models/              entities/DTOs + seed/demo data: model.h/.cpp (`Host`, `Group`, `SshKey`, ...),
-                         demo_terminal.h/.cpp (canned terminal/session model); no SQL or UI
-src/storage/             SQLite + SQL + crypto repository: vault.h/.cpp (schema, Argon2id,
-                         XChaCha20-Poly1305, keychain, load/save/delete hosts/keys/snippets/...)
+src/models/              entity headers (host.h, group.h, ssh_key.h, known_host.h, snippet.h,
+                         port_forward.h, file_entry.h), demo_data.h + demo_seed.cpp, model.cpp
+                         helpers, demo_terminal.h/.cpp, umbrella model.h; no SQL or UI
+src/storage/             vault.h/.cpp (Vault facade + SQLite schema/SQL/CRUD), vault_crypto.h/.cpp
+                         (Argon2id/XChaCha20/Ed25519/fingerprints), credential_store.h/.cpp
+                         (Windows Credential Manager / POSIX 0600 file), win_utf8.h
 src/core/                engines: ssh.* (libssh2 transport, PTY shell I/O thread, SFTP, LocalForwarder),
                          vt.* (VT emulator), json.* (UTF-8 helpers over Qt QJsonDocument/QByteArray),
                          updater.* (GitHub Releases check, Ed25519/SHA-256 verification,

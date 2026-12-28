@@ -21,6 +21,7 @@ pkg_check_modules(LIBSSH2 REQUIRED IMPORTED_TARGET libssh2)
 set(CPPTERM_SOURCES
   src/app/app.cpp
   src/models/model.cpp
+  src/models/demo_seed.cpp
   src/models/demo_terminal.cpp
   src/ui/ui.cpp
   src/ui/icons.cpp
@@ -30,6 +31,8 @@ set(CPPTERM_SOURCES
   src/core/text_util.cpp
   src/core/updater.cpp
   src/storage/vault.cpp
+  src/storage/vault_crypto.cpp
+  src/storage/credential_store.cpp
   src/core/vt.cpp
   src/core/ssh.cpp
   src/platform/qt/gfx_qt.cpp
@@ -138,7 +141,12 @@ if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core_test.c
   add_executable(core_test
     tests/core_test.cpp
     src/models/model.cpp
+    src/models/demo_seed.cpp
     src/storage/vault.cpp
+    src/storage/vault_crypto.cpp
+    src/storage/credential_store.cpp
+  src/storage/vault_crypto.cpp
+  src/storage/credential_store.cpp
     src/core/vt.cpp
     src/core/ssh.cpp
     src/core/json.cpp

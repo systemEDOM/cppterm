@@ -7,11 +7,16 @@ container or ORM: dependencies are passed manually and SQL lives in `src/storage
 
 ```text
 src/
-  models/     Domain data shapes (entities/DTOs) and demo/session state. No SQL, no Qt UI.
-  storage/    Persistence: SQLite schema, SQL queries, Argon2id + XChaCha20-Poly1305 sealing,
-              keychain integration and repository-style load/save/delete operations (`Vault`).
+  models/     Domain data shapes, one header per entity (`host.h`, `group.h`, `ssh_key.h`,
+              `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` +
+              `demo_seed.cpp` for demo fixtures, `demo_terminal.*` for terminal/session state,
+              and `model.h` as an umbrella include. No SQL, no Qt UI.
+  storage/    Persistence: `vault.{h,cpp}` (Vault facade + SQLite schema/SQL/CRUD),
+              `vault_crypto.{h,cpp}` (Argon2id, XChaCha20-Poly1305, Ed25519, fingerprints),
+              `credential_store.{h,cpp}` (Windows Credential Manager / POSIX 0600 file),
+              `win_utf8.h` (Win32 UTF-8 <-> UTF-16 conversion).
   core/       UI-agnostic engines and helpers: SSH/SFTP (libssh2), VT emulator, signed updater,
-              JSON helpers, WinSock/POSIX socket shim.
+              JSON helpers, shared ASCII/text helpers, WinSock/POSIX socket shim.
   app/        Application layer: `App` state/controller, UI actions, live vault/SSH/SFTP wiring,
               workspace/settings state. Depends on models, storage, core and platform contracts.
   ui/         Presentation: immediate-mode widgets, icons and every screen/overlay. Draws through
@@ -27,9 +32,9 @@ tools live in `scripts/` and `tools/`. Assets, snapshots and docs are top-level 
 
 | Java/Spring concept | CppTerm location | Notes |
 |---|---|---|
-| Entities / DTOs | `src/models/model.h` | Plain structs: `Host`, `Group`, `SshKey`, `KnownHost`, `Snippet`, `PortForward`; no annotations, no SQL. |
-| Demo/session models | `src/models/demo_terminal.h` | `SessionProfile`, `Tab`, `Run`, terminal transcript state. |
-| Repository / persistence | `src/storage/vault.{h,cpp}` | One class currently combines repository API (`loadAll`, `saveHost`, `deleteHost`, `saveKey`, ...) with encryption/decryption. |
+| Entities / DTOs | `src/models/{host,group,ssh_key,known_host,snippet,port_forward,file_entry}.h` | Plain structs; `model.h` is an umbrella include for compatibility. No annotations, no SQL. |
+| Demo/session models | `src/models/demo_data.h`, `demo_seed.cpp`, `demo_terminal.h` | `DemoData` + `DemoData::seed()` fixtures separated; `SessionProfile`, `Tab`, `Run` terminal state. |
+| Persistence facade | `src/storage/vault.{h,cpp}` | `Vault` owns SQLite schema/SQL/CRUD (`loadAll`, `saveHost`, ...) and sealed-field helpers. Crypto lives in `vault_crypto.*`; OS credentials in `credential_store.*`. No `repositories/` layer yet. |
 | Services / use cases | `src/app/app.*`, `live.*`, `actions.cpp`, `state.h` | Application state machine, vault/SSH/SFTP orchestration, settings, updates. |
 | Technical services | `src/core/*` | `ssh.*` transport/SFTP/forwarding, `vt.*` terminal emulator, `updater.*` release/update state machine, `json.*` Qt JSON helpers, `net_compat.h` socket shim. |
 | Views / controllers | `src/ui/*` | Immediate-mode rendering and input handling; files are grouped by screen/overlay. |
@@ -53,8 +58,10 @@ Qt-specific behavior. `platform/qt/main_qt.cpp` wires everything together.
 
 ## Where to add code
 
-- New entity/field: `src/models/model.h` (+ mapping in `src/storage/vault.cpp` if persisted).
+- New entity/field: add/extend the matching header in `src/models/` (+ mapping in `src/storage/vault.cpp` if persisted); `model.h` only needs updating for a new entity header.
+- Demo fixture data: `src/models/demo_seed.cpp`; shared model helpers: `src/models/model.cpp`.
 - New SQL/table/migration or encrypted field: `src/storage/vault.{h,cpp}`.
+- New crypto primitive: `src/storage/vault_crypto.{h,cpp}`; OS credential storage: `src/storage/credential_store.{h,cpp}`.
 - New SSH/SFTP/VT/updater behavior: `src/core/*`.
 - New use case/action/state transition: `src/app/*`.
 - New screen/widget/overlay: `src/ui/*` (add the `.cpp` and let the `src/ui/*.cpp` CMake glob pick it up).
