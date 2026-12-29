@@ -7,6 +7,16 @@
 struct LiveBackend;
 class VtTerminal;
 
+// Pointer gesture owned by the shell's divider handles (SFTP row drags live in SftpState::drag).
+enum class ShellDrag { None, Sidebar, Dock };
+
+// One file row as laid out by the last SFTP pane paint; used to resolve folder drop targets.
+struct SftpDragRow {
+    Rect rect;
+    int index = -1;
+    bool folder = false;
+};
+
 class App {
 public:
     App();
@@ -49,6 +59,19 @@ public:
     std::vector<Toast> toasts;
     int nextToastId = 1;
     double now = 0.0;
+
+    // ---- resizable layout + pointer drag state ----
+    float sidebarWidth = metrics::SIDEBAR_W;  // chosen sidebar width; collapse/expand preserves it
+    float filesDockWidth = 0.0f;              // chosen Files dock width; 0 = automatic default until dragged
+    ShellDrag shellDrag = ShellDrag::None;
+    float dragStartX = 0.0f;       // pointer x when the resize press started
+    float dragStartWidth = 0.0f;   // effective handle width when the resize press started
+    float dragStoredWidth = 0.0f;  // stored width before the resize (restored when cancelled with Escape)
+    float viewportW = 1280.0f;     // logical window size from the last paint (drives viewport clamps)
+    float viewportH = 800.0f;
+    Rect sftpPaneArea[2];  // last painted Local/Remote pane rects, indexed by Side
+    bool sftpPaneAreaValid[2] = {false, false};
+    std::vector<SftpDragRow> sftpRows[2];  // last painted file rows per pane (folder drop targets)
 
     std::string overlayReturn = "search-trigger";
     std::string openMenu;  // which context menu / dropdown is open (optional)
@@ -125,12 +148,25 @@ public:
     void addToast(ToastKind kind, const std::string& text);
     bool tick(double nowSec);  // returns true when a repaint is needed (live tasks/output, demo timers, toast expiry)
 
+    // ---- layout sizing (logical px) ----
+    float defaultDockWidth(float windowW) const;
+    float effectiveSidebarWidth(float windowW) const;
+    float effectiveDockWidth(float windowW, float mainW) const;
+    float clampSidebarWidth(float requested, float windowW) const;
+    float clampDockWidth(float requested, float mainW) const;
+    float mainWidthFor(float windowW) const;
+
     // ---- events ----
     void paint(Ui& ui);
     void dispatch(const std::string& id);
-    void onMouseDown(float x, float y);
-    void onMouseUp(float x, float y);
+    // hitId is the Ui hit under the press (empty when none); doubleClick is true for a double-click press.
+    void onMouseDown(float x, float y, const std::string& hitId = "", bool doubleClick = false);
+    // Returns true when a drag consumed the gesture: the canvas suppresses the click dispatch.
+    bool onMouseUp(float x, float y);
     void onMouseMove(float x, float y);
+    // Escape / focus loss: aborts any in-progress resize or SFTP drag; true when one was active.
+    bool cancelDrag();
+    void updateSftpDragTarget();
     bool onWheel(float delta);
     bool onText(const std::string& utf8);
     bool onKey(int key, bool ctrl, bool shift, bool alt);
@@ -180,6 +216,8 @@ void paintPalette(App& app, Ui& ui, const Palette& t, float w, float h);
 void paintSftp(App& app, Ui& ui, const Palette& t, float x, float y, float w, float h);
 void paintFilesDock(App& app, Ui& ui, const Palette& t, Rect rect);
 bool filesDockSideBySide(const App& app, float width);
+// Floating drag ghost for an in-progress SFTP row drag (painted above the shell, below toasts).
+void paintSftpDragGhost(App& app, Ui& ui, const Palette& t, float w, float h);
 
 // Command handlers.
 bool cmdAuth(App& app, const std::string& id);

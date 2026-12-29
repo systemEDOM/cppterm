@@ -70,20 +70,26 @@ std::string statusBarWord(ConnStatus s) {
     return "";
 }
 
-void paintSidebar(App& app, Ui& ui, const Palette& t, float w, float h) {
+// `W` is the live sidebar width (resizable between SIDEBAR_MIN_W and SIDEBAR_MAX_W); all internal
+// geometry flows from it. The default is metrics::SIDEBAR_W.
+void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
     Gfx& g = *ui.g;
     Palette tsb = t.sidebar();
-    const float W = metrics::SIDEBAR_W;
     g.fillRect(Rect(0, 0, W, h), tsb.bg);
     g.fillRect(Rect(W - 1.0f, 0, 1.0f, h), tsb.hairline);
 
-    // Header (54)
+    // Header (54). Narrow sidebars drop the "by OmSoft" tag rather than run it into the button.
     drawBrandMark(g, Rect(14.0f, 13.0f, 28.0f, 28.0f), Color::hex(0xFFFFFF), brandAzureBright());
     float brandW = g.drawTextAt(50.0f, 16.0f, "CppTerm", ts::BRAND, tsb.text);
-    g.drawText(Rect(50.0f + brandW + 5.0f, 19.0f, 90.0f, ts::LABEL.lh), "by OmSoft", ts::LABEL, tsb.muted, HAlign::Left,
-               VAlign::Middle);
-    widgets::iconBtn(ui, "collapse-sidebar", Rect(W - 8.0f - 30.0f, 12.0f, 30.0f, 30.0f), Icon::PanelLeft,
-                     IconBtnKind::Ghost, tsb, 17.0f);
+    float collapseX = W - 8.0f - 30.0f;
+    float subX = 50.0f + brandW + 5.0f;
+    float subW = std::min(90.0f, collapseX - 6.0f - subX);
+    // Narrow sidebars drop the tag instead of clipping it against the collapse button.
+    if (subW >= g.textWidth("by OmSoft", ts::LABEL))
+        g.drawText(Rect(subX, 19.0f, subW, ts::LABEL.lh), "by OmSoft", ts::LABEL, tsb.muted, HAlign::Left,
+                   VAlign::Middle);
+    widgets::iconBtn(ui, "collapse-sidebar", Rect(collapseX, 12.0f, 30.0f, 30.0f), Icon::PanelLeft, IconBtnKind::Ghost,
+                     tsb, 17.0f);
 
     // Search trigger (36)
     {
@@ -699,6 +705,77 @@ void paintStatusBar(App& app, Ui& ui, const Palette& t, float w, float y) {
     }
 }
 
+// ---- Resize handle affordances ----
+// Handles are invisible at rest (snapshots stay untouched); hovering or dragging reveals a thin
+// accent hairline, a centered grip pill and the resize cursor. A small badge reports the width
+// while dragging.
+
+// Floating width readout that follows the pointer while a divider is dragged.
+void paintResizeBadge(Gfx& g, const Palette& t, float anchorX, float pointerY, const std::string& label, float w,
+                      float h) {
+    float tw = g.textWidth(label, ts::MICRO);
+    float bw = 12.0f + tw + 12.0f, bh = 24.0f;
+    float x = std::clamp(anchorX - bw * 0.5f, 8.0f, std::max(8.0f, w - bw - 8.0f));
+    float y = std::clamp(pointerY + 22.0f, 8.0f, std::max(8.0f, h - bh - 8.0f));
+    Rect r(x, y, bw, bh);
+    g.shadow(r, metrics::R_SM, 2.0f, t.shadow_soft);
+    g.fillRound(r, metrics::R_SM, t.panel);
+    g.strokeRound(r, metrics::R_SM, t.accent_line, 1.0f);
+    g.drawText(r, label, ts::MICRO, t.text, HAlign::Center, VAlign::Middle);
+}
+
+// Sidebar right edge: 8px grab zone kept inside the sidebar so the terminal never loses clicks.
+void paintSidebarResize(App& app, Ui& ui, const Palette& t, float sideW, float bodyH) {
+    if (app.sidebarCollapsed || sideW <= 0.0f || bodyH <= 0.0f)
+        return;
+    Gfx& g = *ui.g;
+    const std::string id = "sidebar:resize";
+    bool dragging = app.shellDrag == ShellDrag::Sidebar;
+    bool hover = !dragging && ui.isHot(id) && app.overlay == Overlay::None && !app.updater.restartConfirm;
+    ui.hit(id, Rect(sideW - 8.0f, 0.0f, 8.0f, bodyH), false, UiCursor::ResizeH);
+    if (!dragging && !hover)
+        return;
+    Palette tsb = t.sidebar();  // the sidebar keeps its navy palette in both themes
+    Color accent = tsb.accent;
+    float glowW = dragging ? 6.0f : 3.0f;
+    g.fillRect(Rect(sideW - 2.0f - glowW, 0.0f, glowW, bodyH), accent.withA(dragging ? 0.16f : 0.08f));
+    g.fillRect(Rect(sideW - 2.0f, 0.0f, 2.0f, bodyH), dragging ? accent : accent.withA(0.65f));
+    // Centered grip pill: the cue that this edge can be dragged.
+    float gripH = dragging ? 56.0f : 40.0f;
+    g.fillRound(Rect(sideW - 3.0f, bodyH * 0.5f - gripH * 0.5f, 5.0f, gripH), 2.5f,
+                dragging ? accent : accent.withA(0.8f));
+    if (dragging)
+        paintResizeBadge(g, t, sideW, ui.my,
+                         "Sidebar " + std::to_string((int)std::lround(app.effectiveSidebarWidth(app.viewportW))) +
+                             " px",
+                         app.viewportW, app.viewportH);
+}
+
+// Terminal | Files dock divider: 9px grab zone straddling the 1px hairline.
+void paintDockResize(App& app, Ui& ui, const Palette& t, Rect content, float dividerX) {
+    if (content.h <= 0.0f)
+        return;
+    Gfx& g = *ui.g;
+    const std::string id = "files-dock:resize";
+    bool dragging = app.shellDrag == ShellDrag::Dock;
+    bool hover = !dragging && ui.isHot(id) && app.overlay == Overlay::None && !app.updater.restartConfirm;
+    ui.hit(id, Rect(dividerX - 4.0f, content.y, 9.0f, content.h), false, UiCursor::ResizeH);
+    if (!dragging && !hover)
+        return;
+    float glowW = dragging ? 5.0f : 2.0f;
+    g.fillRect(Rect(dividerX - 1.0f - glowW, content.y, glowW, content.h), t.accent.withA(dragging ? 0.15f : 0.08f));
+    g.fillRect(Rect(dividerX + 1.0f, content.y, glowW, content.h), t.accent.withA(dragging ? 0.15f : 0.08f));
+    g.fillRect(Rect(dividerX, content.y, 2.0f, content.h), dragging ? t.accent : t.accent.withA(0.65f));
+    float gripH = dragging ? 56.0f : 40.0f;
+    g.fillRound(Rect(dividerX - 1.0f, content.y + content.h * 0.5f - gripH * 0.5f, 4.0f, gripH), 2.0f,
+                dragging ? t.accent : t.accent.withA(0.8f));
+    if (dragging) {
+        float dockW = app.effectiveDockWidth(app.viewportW, app.mainWidthFor(app.viewportW));
+        paintResizeBadge(g, t, dividerX + 1.0f, ui.my, "Files " + std::to_string((int)std::lround(dockW)) + " px",
+                         app.viewportW, app.viewportH);
+    }
+}
+
 }  // namespace
 
 void paintToasts(App& app, Ui& ui, const Palette& t, float w, float h) {
@@ -749,20 +826,23 @@ void paintShell(App& app, Ui& ui, const Palette& t, float w, float h) {
     float stripH = strip ? 32.0f : 0.0f;
     float statusY = h - metrics::STATUS_H;
     float bodyH = statusY - stripH;
-    float sideW = app.sidebarCollapsed ? 0.0f : metrics::SIDEBAR_W;
+    float sideW = app.sidebarCollapsed ? 0.0f : app.effectiveSidebarWidth(w);
     if (!app.sidebarCollapsed)
-        paintSidebar(app, ui, t, w, bodyH);
+        paintSidebar(app, ui, t, sideW, bodyH);
     float mainX = sideW, mainW = w - sideW;
     g.fillRect(Rect(mainX, 0, mainW, bodyH), t.bg);
     paintTabStrip(app, ui, t, mainX, mainW);
     Rect content(mainX, metrics::TAB_STRIP_H, mainW, bodyH - metrics::TAB_STRIP_H);
-    if (filesDockSideBySide(app, w)) {
-        float dockW = std::round(std::clamp(w * 0.42f, 480.0f, 600.0f));
+    bool sideBySide = filesDockSideBySide(app, w);
+    float dividerX = 0.0f;
+    if (sideBySide) {
+        float dockW = app.effectiveDockWidth(w, mainW);
         float termW = mainW - dockW - 1.0f;
         Rect termR(content.x, content.y, termW, content.h);
         paintTerminalArea(app, ui, t, termR);
-        g.fillRect(Rect(content.x + termW, content.y, 1.0f, content.h), t.hairline);
-        Rect dockR(content.x + termW + 1.0f, content.y, dockW, content.h);
+        dividerX = content.x + termW;
+        g.fillRect(Rect(dividerX, content.y, 1.0f, content.h), t.hairline);
+        Rect dockR(dividerX + 1.0f, content.y, dockW, content.h);
         paintFilesDock(app, ui, t, dockR);
     } else if (app.view == MainView::Sftp || app.filesDock) {
         paintSftp(app, ui, t, content.x, content.y, content.w, content.h);
@@ -772,6 +852,12 @@ void paintShell(App& app, Ui& ui, const Palette& t, float w, float h) {
     if (strip)
         paintUpdateStrip(app, ui, t, w, Rect(0, bodyH, w, 32.0f));
     paintStatusBar(app, ui, t, w, statusY);
+    // Resize handles sit above the shell content but below overlays and toasts (painted afterwards).
+    if (!app.sidebarCollapsed)
+        paintSidebarResize(app, ui, t, sideW, bodyH);
+    if (sideBySide)
+        paintDockResize(app, ui, t, content, dividerX);
+    paintSftpDragGhost(app, ui, t, w, h);
 }
 
 bool cmdShell(App& app, const std::string& id) {

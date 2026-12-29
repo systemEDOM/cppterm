@@ -12,11 +12,14 @@ enum class BtnKind { Primary, Secondary, Ghost, Subtle, Active, Danger, SoftDang
 enum class IconBtnKind { Ghost, Subtle, Active, Accent, DangerGhost };
 enum class BadgeTone { Neutral, Accent, Success, Danger, Info };
 enum class NoteTone { Info, Warning, Danger, Success };
+// Cursor shape the Qt canvas shows while hovering a hit (focusable hits default to the I-beam).
+enum class UiCursor { Default, ResizeH };
 
 struct Hit {
     std::string id;
     Rect rect;
     bool focusable = false;
+    UiCursor cursor = UiCursor::Default;
 };
 
 struct ScrollAreaInfo {
@@ -43,7 +46,7 @@ public:
     void beginFrame(Gfx& gfx, const Palette& pal, float mouseX, float mouseY);
     void endFrame();
 
-    void hit(const std::string& id, Rect r, bool focusable = false);
+    void hit(const std::string& id, Rect r, bool focusable = false, UiCursor cursor = UiCursor::Default);
     bool isHot(const std::string& id) const { return hot == id; }
     bool isActive(const std::string& id) const { return active == id; }
     bool isFocus(const std::string& id) const { return focus == id; }

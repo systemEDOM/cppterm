@@ -8,6 +8,7 @@
 #include <QSurfaceFormat>
 #include <QImage>
 #include <QElapsedTimer>
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -357,6 +358,259 @@ int main(int argc, char** argv) {
         check(!direct.isNull() && std::abs(direct.width() - (int)std::lround(LW * dpr)) <= 2 &&
                   std::abs(direct.height() - (int)std::lround(LH * dpr)) <= 2,
               "QWidget::grab captures the full window");
+
+        // ================= Resizable sidebar / Files dock / SFTP drag & drop =================
+        // Synthetic pointer events go straight to the canvas so drags are deterministic in-process.
+        auto sendMouseEvent = [&](QEvent::Type type, QPoint p, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QMouseEvent ev(type, QPointF(p), canvas->mapToGlobal(QPointF(p)), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(canvas.get(), &ev);
+        };
+        auto movePtr = [&](QPoint p) {
+            sendMouseEvent(QEvent::MouseMove, p, Qt::NoButton, Qt::NoButton);
+        };
+        auto pressPtr = [&](QPoint p) {
+            sendMouseEvent(QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
+        };
+        auto releasePtr = [&](QPoint p) {
+            sendMouseEvent(QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
+        };
+        auto dblClickPtr = [&](QPoint p) {
+            sendMouseEvent(QEvent::MouseButtonDblClick, p, Qt::LeftButton, Qt::LeftButton);
+            releasePtr(p);
+        };
+        auto dragRow = [&](QPoint from, QPoint to) {
+            movePtr(from);
+            pressPtr(from);
+            movePtr(to);
+            releasePtr(to);
+        };
+
+        // ---- Resizable sidebar ----
+        canvas->repaint();
+        check(st.sidebarWidth == 292.0f && st.filesDockWidth == 0.0f, "layout widths start at their design defaults");
+        QPoint sbHandle = centerOf(ui, "sidebar:resize");
+        check(sbHandle != QPoint(-1, -1), "sidebar resize handle is registered");
+        movePtr(sbHandle);
+        check(canvas->cursor().shape() == Qt::SizeHorCursor, "hovering the sidebar edge shows the resize cursor");
+        pressPtr(sbHandle);
+        check(st.shellDrag == ShellDrag::Sidebar, "pressing the sidebar edge starts a resize drag");
+        QPoint sbTarget(sbHandle.x() + 60, sbHandle.y());
+        movePtr(sbTarget);
+        QTest::qWait(10);
+        check(std::fabs(st.sidebarWidth - 352.0f) < 0.51f,
+              "dragging the sidebar edge right widens it by the pointer delta");
+        check(canvas->cursor().shape() == Qt::SizeHorCursor, "resize cursor stays active during the sidebar drag");
+        releasePtr(sbTarget);
+        check(st.shellDrag == ShellDrag::None && std::fabs(st.sidebarWidth - 352.0f) < 0.51f,
+              "releasing commits the new sidebar width");
+        canvas->repaint();
+        QPoint sbHandle2 = centerOf(ui, "sidebar:resize");
+        check(sbHandle2.x() > sbHandle.x() + 50, "sidebar handle follows the resized edge");
+        pressPtr(sbHandle2);
+        movePtr(QPoint(sbHandle2.x() + 2000, sbHandle2.y()));
+        check(st.sidebarWidth == SIDEBAR_MAX_W, "sidebar drag clamps at the maximum width");
+        releasePtr(QPoint(sbHandle2.x() + 2000, sbHandle2.y()));
+        canvas->repaint();
+        QPoint sbHandle3 = centerOf(ui, "sidebar:resize");
+        pressPtr(sbHandle3);
+        movePtr(QPoint(sbHandle3.x() - 2000, sbHandle3.y()));
+        check(st.sidebarWidth == SIDEBAR_MIN_W, "sidebar drag clamps at the minimum width");
+        releasePtr(QPoint(sbHandle3.x() - 2000, sbHandle3.y()));
+        // Collapse/expand preserves the chosen width; the viewport clamp keeps the main area usable.
+        st.sidebarWidth = 333.0f;
+        st.dispatch("collapse-sidebar");
+        check(st.sidebarCollapsed && st.sidebarWidth == 333.0f, "collapsing keeps the chosen sidebar width");
+        st.dispatch("expand-sidebar");
+        check(!st.sidebarCollapsed && st.sidebarWidth == 333.0f, "expanding restores the chosen sidebar width");
+        check(std::fabs(st.effectiveSidebarWidth(800.0f) - 280.0f) < 0.01f,
+              "sidebar width is clamped against the window width");
+        canvas->repaint();
+        QPoint sbHandle4 = centerOf(ui, "sidebar:resize");
+        check(std::fabs(sbHandle4.x() - (333.0f - 4.0f)) <= 1.0f, "sidebar handle uses the chosen width");
+        dblClickPtr(sbHandle4);
+        check(st.sidebarWidth == 292.0f, "double-clicking the sidebar edge resets it to the default width");
+        canvas->repaint();
+
+        // ---- Resizable terminal + Files dock split ----
+        st.dispatch("files-action");
+        canvas->repaint();
+        float mainW = (float)LW - 292.0f;
+        check(filesDockSideBySide(st, (float)LW), "Files dock opens side-by-side at 1280px");
+        check(st.effectiveDockWidth((float)LW, mainW) == 538.0f, "dock keeps its 42% default width until dragged");
+        QPoint dockHandle = centerOf(ui, "files-dock:resize");
+        check(dockHandle != QPoint(-1, -1), "dock divider hit is registered");
+        movePtr(dockHandle);
+        check(canvas->cursor().shape() == Qt::SizeHorCursor, "hovering the dock divider shows the resize cursor");
+        pressPtr(dockHandle);
+        check(st.shellDrag == ShellDrag::Dock, "pressing the dock divider starts a resize drag");
+        QPoint dockTarget(dockHandle.x() - 50, dockHandle.y());
+        movePtr(dockTarget);
+        QTest::qWait(10);
+        check(std::fabs(st.filesDockWidth - 588.0f) < 0.51f, "dragging the divider left widens the dock");
+        check(std::fabs(st.effectiveDockWidth((float)LW, mainW) - 588.0f) < 0.01f,
+              "effective dock width tracks the drag");
+        releasePtr(dockTarget);
+        check(st.shellDrag == ShellDrag::None, "releasing finishes the dock resize");
+        canvas->repaint();
+        QPoint dockHandle2 = centerOf(ui, "files-dock:resize");
+        pressPtr(dockHandle2);
+        movePtr(QPoint(dockHandle2.x() - 2000, dockHandle2.y()));
+        float dockMax = std::min(DOCK_MAX_W, std::max(0.0f, mainW - DOCK_MIN_TERMINAL_W - 1.0f));
+        check(st.filesDockWidth == dockMax, "dock drag clamps so the terminal stays usable");
+        check(mainW - dockMax - 1.0f >= DOCK_MIN_TERMINAL_W - 0.01f, "terminal keeps at least the minimum width");
+        releasePtr(QPoint(dockHandle2.x() - 2000, dockHandle2.y()));
+        canvas->repaint();
+        QPoint dockHandle3 = centerOf(ui, "files-dock:resize");
+        pressPtr(dockHandle3);
+        movePtr(QPoint(dockHandle3.x() + 2000, dockHandle3.y()));
+        check(st.filesDockWidth == DOCK_MIN_W, "dock drag clamps at the minimum dock width");
+        releasePtr(QPoint(dockHandle3.x() + 2000, dockHandle3.y()));
+        canvas->repaint();
+        QPoint dockHandle4 = centerOf(ui, "files-dock:resize");
+        dblClickPtr(dockHandle4);
+        check(st.filesDockWidth == 0.0f && st.effectiveDockWidth((float)LW, mainW) == 538.0f,
+              "double-clicking the dock divider restores the automatic width");
+        st.dispatch("files-action");
+        canvas->repaint();
+        check(!st.filesDock, "files dock still closes normally after resizing");
+
+        // ---- SFTP drag & drop (dual-pane view) ----
+        st.applyScene("sftp");
+        canvas->repaint();
+        check(st.view == MainView::Sftp && st.sftp.localEntries() && st.sftp.remoteEntries(),
+              "sftp scene is ready for drag & drop");
+        QPoint localRow1 = centerOf(ui, "sftp:row-local:1");    // hosts-inventory.csv
+        QPoint remoteRow5 = centerOf(ui, "sftp:row-remote:5");  // deploy.sh
+        check(localRow1 != QPoint(-1, -1) && remoteRow5 != QPoint(-1, -1), "sftp rows have hit rects");
+        size_t transfersBefore = st.sftp.transfers.size();
+        movePtr(localRow1);
+        pressPtr(localRow1);
+        movePtr(QPoint(localRow1.x() + 3, localRow1.y()));
+        check(st.sftp.drag.phase == SftpDragPhase::Pending, "movement under the threshold keeps the press pending");
+        movePtr(QPoint(localRow1.x() + 8, localRow1.y()));
+        check(st.sftp.drag.phase == SftpDragPhase::Dragging, "movement past the threshold starts the drag");
+        check(!st.sftp.drag.targetValid && st.sftp.drag.target == Side::Remote,
+              "dragging within the source pane is not a valid drop");
+        movePtr(remoteRow5);
+        check(st.sftp.drag.targetValid && st.sftp.drag.target == Side::Remote && st.sftp.drag.targetFolder == -1,
+              "hovering the Remote pane marks it as a valid drop target");
+        check(canvas->cursor().shape() == Qt::DragCopyCursor, "valid drop target shows the copy cursor");
+        releasePtr(remoteRow5);
+        QTest::qWait(20);
+        check(st.sftp.transfers.size() == transfersBefore + 1, "dropping on the Remote pane queues a transfer");
+        if (st.sftp.transfers.size() > transfersBefore) {
+            const Transfer& tr = st.sftp.transfers.back();
+            check(tr.name == "hosts-inventory.csv" && tr.dir == TransferDir::Upload && tr.destSide == Side::Remote &&
+                      tr.destPath == "/home/deploy" && tr.destLabel == "/home/deploy",
+                  "local -> remote drop queues an upload into the remote pane's current directory");
+        }
+        check(st.sftp.localSel && *st.sftp.localSel == "prod-backup-2026-12-20.tar.gz",
+              "dragging a row does not change the source selection");
+        check(!st.toasts.empty() && st.toasts.back().text.find("Uploading") != std::string::npos,
+              "drop shows the same upload toast as the toolbar button");
+        // Remote file -> Local pane downloads.
+        canvas->repaint();
+        size_t beforeDownload = st.sftp.transfers.size();
+        dragRow(centerOf(ui, "sftp:row-remote:5"), centerOf(ui, "sftp:row-local:0"));
+        QTest::qWait(10);
+        check(st.sftp.transfers.size() == beforeDownload + 1,
+              "dropping a remote row on the Local pane queues a transfer");
+        if (st.sftp.transfers.size() > beforeDownload) {
+            const Transfer& tr = st.sftp.transfers.back();
+            check(tr.name == "deploy.sh" && tr.dir == TransferDir::Download && tr.destSide == Side::Local &&
+                      tr.destPath == "/Users/you/Downloads" && tr.destLabel == "Downloads",
+                  "remote -> local drop queues a download into the local pane's current directory");
+        }
+        // Folder row as drop target.
+        canvas->repaint();
+        size_t beforeFolderDrop = st.sftp.transfers.size();
+        QPoint localRow2 = centerOf(ui, "sftp:row-local:2");       // incident-2026-12-18.log
+        QPoint remoteFolder0 = centerOf(ui, "sftp:row-remote:0");  // logs/
+        movePtr(localRow2);
+        pressPtr(localRow2);
+        movePtr(remoteFolder0);
+        check(st.sftp.drag.targetValid && st.sftp.drag.targetFolder == 0,
+              "hovering a folder row marks it as the drop folder");
+        releasePtr(remoteFolder0);
+        QTest::qWait(10);
+        check(st.sftp.transfers.size() == beforeFolderDrop + 1 &&
+                  st.sftp.transfers.back().name == "incident-2026-12-18.log" &&
+                  st.sftp.transfers.back().destPath == "/home/deploy/logs" &&
+                  st.sftp.transfers.back().destLabel == "/home/deploy/logs",
+              "dropping on a folder row uploads into that folder");
+        // Escape cancels the drag.
+        canvas->repaint();
+        size_t beforeEscape = st.sftp.transfers.size();
+        std::string selBeforeEscape = st.sftp.localSel.value_or("");
+        movePtr(localRow1);
+        pressPtr(localRow1);
+        movePtr(remoteRow5);
+        check(st.sftp.drag.active(), "drag is active before Escape");
+        QTest::keyClick(canvas.get(), Qt::Key_Escape);
+        check(st.sftp.drag.phase == SftpDragPhase::None, "Escape cancels the drag");
+        releasePtr(remoteRow5);
+        QTest::qWait(10);
+        check(st.sftp.transfers.size() == beforeEscape && st.sftp.localSel.value_or("") == selBeforeEscape,
+              "Escape + release neither queues a transfer nor fires the row click");
+        // Releasing back on the source pane cancels.
+        canvas->repaint();
+        size_t beforeBack = st.sftp.transfers.size();
+        movePtr(localRow1);
+        pressPtr(localRow1);
+        movePtr(remoteRow5);
+        movePtr(localRow1);
+        releasePtr(localRow1);
+        QTest::qWait(10);
+        check(st.sftp.transfers.size() == beforeBack && st.sftp.localSel &&
+                  *st.sftp.localSel == "prod-backup-2026-12-20.tar.gz",
+              "releasing back on the source pane cancels without selecting");
+        // Dropping outside either pane cancels.
+        canvas->repaint();
+        size_t beforeInvalid = st.sftp.transfers.size();
+        movePtr(localRow1);
+        pressPtr(localRow1);
+        movePtr(QPoint(120, 400));
+        check(!st.sftp.drag.targetValid, "dragging over the sidebar is not a valid drop target");
+        releasePtr(QPoint(120, 400));
+        QTest::qWait(10);
+        check(st.sftp.transfers.size() == beforeInvalid, "dropping on an invalid area cancels the drag");
+        // Plain clicks (below the threshold) still select rows.
+        canvas->repaint();
+        QPoint localRow4 = centerOf(ui, "sftp:row-local:4");  // cppterm-release-notes.md
+        QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, localRow4);
+        QTest::qWait(10);
+        check(st.sftp.localSel && *st.sftp.localSel == "cppterm-release-notes.md",
+              "plain clicks still select rows after adding drag & drop");
+
+        // ---- SFTP drag & drop inside the docked Files panel (stacked Remote above Local) ----
+        st.applyScene("workspace");
+        SftpState dockSftp = SftpState::demo();
+        dockSftp.transfers.clear();  // full-height panes: more rows visible without scrolling
+        st.sftp = dockSftp;
+        st.filesDock = true;
+        canvas->repaint();
+        check(filesDockSideBySide(st, (float)LW), "dock is side-by-side for the stacked-pane drag test");
+        QPoint dockRemote4 = centerOf(ui, "sftp:row-remote:4");  // backup-2026-12-24.tar.gz
+        QPoint dockLocal0 = centerOf(ui, "sftp:row-local:0");
+        check(dockRemote4 != QPoint(-1, -1) && dockLocal0 != QPoint(-1, -1),
+              "dock panes expose row hits for drag & drop");
+        size_t beforeDockDrop = st.sftp.transfers.size();
+        dragRow(dockRemote4, dockLocal0);
+        QTest::qWait(10);
+        check(st.sftp.transfers.size() == beforeDockDrop + 1 && st.sftp.transfers.back().dir == TransferDir::Download &&
+                  st.sftp.transfers.back().name == "backup-2026-12-24.tar.gz" &&
+                  st.sftp.transfers.back().destPath == "/Users/you/Downloads",
+              "dragging from the dock's Remote pane down to its Local pane downloads");
+        // Dragging a folder row is allowed but refused with a toast, matching toolbar behavior.
+        canvas->repaint();
+        size_t beforeFolderRefusal = st.sftp.transfers.size();
+        dragRow(centerOf(ui, "sftp:row-remote:0"), dockLocal0);
+        QTest::qWait(10);
+        check(st.sftp.transfers.size() == beforeFolderRefusal && !st.toasts.empty() &&
+                  st.toasts.back().text.find("Folder transfer") != std::string::npos,
+              "dropping a folder row explains that folder transfers are not supported yet");
+        st.filesDock = false;
+        canvas->repaint();
     } else {
         // GPU-backed canvas: verify a real GL context renders the UI and reacts to input/animation.
         check(dynamic_cast<cppterm::qt::GlCanvas*>(canvas.get()) != nullptr, "GL canvas instantiated");

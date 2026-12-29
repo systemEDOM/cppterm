@@ -592,6 +592,7 @@ void LiveBackend::afterEnterUnlocked(App& app) {
 }
 
 void LiveBackend::enterLocked(App& app, bool explicitLock, const std::string& error) {
+    app.cancelDrag();
     closeAllPanes();
     if (explicitLock)
         vault.explicitLock();
@@ -609,6 +610,7 @@ void LiveBackend::enterLocked(App& app, bool explicitLock, const std::string& er
     app.focusPane = 0;
     app.filesDock = false;
     app.view = MainView::Terminal;
+    app.sftp.drag.reset();
     app.onboarding = OnboardingState{};
     app.hostForm = HostForm{};
     app.keychain = KeychainState{};
@@ -792,6 +794,12 @@ void App::liveBoot() {
     sidebarCollapsed = false;
     sidebarFilter = SidebarFilter{};
     filesDock = false;
+    sidebarWidth = metrics::SIDEBAR_W;
+    filesDockWidth = 0.0f;
+    shellDrag = ShellDrag::None;
+    sftpPaneAreaValid[0] = sftpPaneAreaValid[1] = false;
+    sftpRows[0].clear();
+    sftpRows[1].clear();
     tabs.clear();
     activeTab.reset();
     splitTab.reset();
@@ -1893,17 +1901,27 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
         app.addToast(ToastKind::Success, "Deleted “" + *sel + "”");
         return true;
     }
-    if (id == "sftp:upload") {
+    // Drag & drop drops arrive as encoded ids; toolbar buttons use the pane selection instead.
+    Side dropFrom = Side::Local;
+    int dropSrcRow = -1, dropFolderRow = -1;
+    const bool isDrop = parseSftpDropCommand(id, dropFrom, dropSrcRow, dropFolderRow);
+    if (id == "sftp:upload" || (isDrop && dropFrom == Side::Local)) {
         auto* entries = s.localEntries();
         FileEntry ent;
         bool found = false;
-        if (entries && s.localSel)
+        if (isDrop) {
+            if (entries && dropSrcRow >= 0 && dropSrcRow < (int)entries->size()) {
+                ent = (*entries)[(size_t)dropSrcRow];
+                found = true;
+            }
+        } else if (entries && s.localSel) {
             for (auto& e : *entries)
                 if (e.name == *s.localSel) {
                     ent = e;
                     found = true;
                     break;
                 }
+        }
         if (!found) {
             app.addToast(ToastKind::Info, "Select a file to upload — folder transfer isn't supported yet.");
             return true;
@@ -1915,6 +1933,13 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
         std::string rdir = remoteAbs(s.remotePath);
         if (rdir.back() != '/')
             rdir += "/";
+        if (isDrop && dropFolderRow >= 0) {
+            // Dropped on a folder row: upload into that subfolder of the current remote directory.
+            auto* destEntries = s.remoteEntries();
+            if (destEntries && dropFolderRow < (int)destEntries->size() &&
+                (*destEntries)[(size_t)dropFolderRow].kind == FileKind::Dir)
+                rdir += (*destEntries)[(size_t)dropFolderRow].name + "/";
+        }
         std::string dest = rdir + ent.name + ".part";
         auto t0 = std::chrono::steady_clock::now();
         std::string err;
@@ -1943,17 +1968,23 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
             app.addToast(ToastKind::Danger, "Upload failed: " + err);
         return true;
     }
-    if (id == "sftp:download") {
+    if (id == "sftp:download" || (isDrop && dropFrom == Side::Remote)) {
         auto* entries = s.remoteEntries();
         FileEntry ent;
         bool found = false;
-        if (entries && s.remoteSel)
+        if (isDrop) {
+            if (entries && dropSrcRow >= 0 && dropSrcRow < (int)entries->size()) {
+                ent = (*entries)[(size_t)dropSrcRow];
+                found = true;
+            }
+        } else if (entries && s.remoteSel) {
             for (auto& e : *entries)
                 if (e.name == *s.remoteSel) {
                     ent = e;
                     found = true;
                     break;
                 }
+        }
         if (!found) {
             app.addToast(ToastKind::Info, "Select a file to download — folder transfer isn't supported yet.");
             return true;
@@ -1966,6 +1997,17 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
         if (rdir.back() != '/')
             rdir += "/";
         std::string ldir = localAbs(s.localPath);
+        std::string destLabel = s.localPath.empty() ? "C:" : s.localPath.back();
+        if (isDrop && dropFolderRow >= 0) {
+            // Dropped on a folder row: download into that subfolder of the current local directory.
+            auto* destEntries = s.localEntries();
+            if (destEntries && dropFolderRow < (int)destEntries->size() &&
+                (*destEntries)[(size_t)dropFolderRow].kind == FileKind::Dir) {
+                const std::string& folder = (*destEntries)[(size_t)dropFolderRow].name;
+                ldir = localJoin(ldir, folder);
+                destLabel = folder;
+            }
+        }
         std::string part = localJoin(ldir, ent.name + ".part"), finalPath = localJoin(ldir, ent.name);
         auto t0 = std::chrono::steady_clock::now();
         std::string err;
@@ -1987,7 +2029,7 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
         tr.dir = TransferDir::Download;
         tr.destSide = Side::Local;
         tr.destPath = ldir;
-        tr.destLabel = s.localPath.empty() ? "C:" : s.localPath.back();
+        tr.destLabel = destLabel;
         tr.entry = ent;
         tr.total = ent.size;
         tr.done = ok ? (double)ent.size : 0;

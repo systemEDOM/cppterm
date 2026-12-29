@@ -96,6 +96,12 @@ void App::initDemo() {
     openMenu.clear();
     fwdRunning.clear();
     fwdRunning = {"f-grafana", "f-staging", "f-socks"};
+    sidebarWidth = metrics::SIDEBAR_W;
+    filesDockWidth = 0.0f;
+    shellDrag = ShellDrag::None;
+    sftpPaneAreaValid[0] = sftpPaneAreaValid[1] = false;
+    sftpRows[0].clear();
+    sftpRows[1].clear();
     if (const Host* h = data.hostByLabel("prod-web-01")) {
         connectHostDemo(*h, true, false, 0.0);
     }
@@ -524,6 +530,7 @@ void App::enterUnlocked() {
 }
 
 void App::lockVault() {
+    cancelDrag();
     if (live) {
         liveLock();
         return;
@@ -864,24 +871,13 @@ bool App::tick(double nowSec) {
 }
 
 // ------------------------- event entry points -------------------------
-void App::onMouseDown(float x, float y) {
-    // Ui handles hit/focus; hook exists for drag/selection features.
-    (void)x;
-    (void)y;
-}
-void App::onMouseUp(float x, float y) {
-    (void)x;
-    (void)y;
-}
-void App::onMouseMove(float x, float y) {
-    (void)x;
-    (void)y;
-}
-
+// Pointer handlers (onMouseDown / onMouseMove / onMouseUp / cancelDrag) live in actions.cpp.
 void App::paint(Ui& ui) {
     // window logical size passed via ui.g dimensions / scale
     float w = (float)ui.g->pixelWidth() / ui.g->scale();
     float h = (float)ui.g->pixelHeight() / ui.g->scale();
+    viewportW = w;
+    viewportH = h;
     Palette t = colors();
     if (mode == AppMode::Onboarding || mode == AppMode::Locked) {
         paintAuth(*this, ui, t, w, h);

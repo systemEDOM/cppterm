@@ -272,18 +272,31 @@ float paintToolbar(App& app, Ui& ui, const Palette& t, float x, float y, float w
     };
 
     if (dock) {
-        const float totalH = 5.0f + 28.0f + 4.0f + 28.0f + 5.0f + 1.0f;
+        // Two compact rows normally. When the dock is dragged very narrow the file actions wrap
+        // onto a third row so none of the buttons are clipped.
+        const float padX = 10.0f;
+        const float fileRowNeed = padX + widgets::btnWidth(ui, "New folder", true, true) + gap +
+                                  widgets::btnWidth(ui, "Refresh", true, true) + gap + (1.0f + 4.0f) + gap +
+                                  widgets::btnWidth(ui, "Rename", true, true) + gap +
+                                  widgets::btnWidth(ui, "Delete", true, true) + padX;
+        const bool wrap = fileRowNeed > w;
+        const float totalH = 5.0f + 28.0f + 4.0f + 28.0f + (wrap ? 4.0f + 28.0f : 0.0f) + 5.0f + 1.0f;
         g.fillRect(Rect(x, y + totalH - 1.0f, w, 1.0f), t.hairline_soft);
         float ry = y + 5.0f;
-        float cx = x + 10.0f;
+        float cx = x + padX;
         cx += button(cx, ry, "sftp:upload", "Upload", Icon::Upload, true) + gap;
         cx += button(cx, ry, "sftp:download", "Download", Icon::Download, true) + gap;
         // remaining space in row 1 stays empty (grow)
         ry += 28.0f + 4.0f;
-        cx = x + 10.0f;
+        cx = x + padX;
         cx += button(cx, ry, "sftp:new-folder", "New folder", Icon::Plus, true) + gap;
         cx += button(cx, ry, "sftp:refresh", "Refresh", Icon::Refresh, true) + gap;
-        cx += divider(cx, ry) + gap;
+        if (wrap) {
+            ry += 28.0f + 4.0f;
+            cx = x + padX;
+        } else {
+            cx += divider(cx, ry) + gap;
+        }
         cx += button(cx, ry, "sftp:rename", "Rename", Icon::Pencil, hasSel) + gap;
         cx += button(cx, ry, "sftp:delete", "Delete", Icon::Trash, hasSel) + gap;
         return totalH;
@@ -419,6 +432,11 @@ void paintFilePane(App& app, Ui& ui, const Palette& t, Rect area, Side side, boo
     const bool isLocal = side == Side::Local;
     const char* sname = isLocal ? "local" : "remote";
     const bool active = s.activeSide == side;
+
+    // Remember the pane geometry for in-flight row drags (drop hit-testing happens outside paint).
+    app.sftpPaneArea[(int)side] = area;
+    app.sftpPaneAreaValid[(int)side] = true;
+    app.sftpRows[(int)side].clear();
 
     g.fillRect(area, active ? t.panel : t.bg);
 
@@ -560,10 +578,37 @@ void paintFilePane(App& app, Ui& ui, const Palette& t, Rect area, Side side, boo
 
             // Clip the hit rect to the viewport so scrolled-out rows never cover other controls.
             ui.hit(rowId, Rect(r.x, visTop, r.w, visBot - visTop));
+            app.sftpRows[(int)side].push_back(
+                SftpDragRow{Rect(r.x, visTop, r.w, visBot - visTop), (int)i, e.kind == FileKind::Dir});
         }
         ry += rowH + rowGap;
     }
     ui.scrollEnd();
+}
+
+// Highlights the destination pane (and folder row) while a row drag hovers a valid drop target.
+void paintSftpDropMarks(App& app, Ui& ui, const Palette& t) {
+    const SftpDrag& d = app.sftp.drag;
+    if (!d.active() || !d.targetValid)
+        return;
+    int dst = (int)d.target;
+    if (!app.sftpPaneAreaValid[dst])
+        return;
+    Gfx& g = *ui.g;
+    Rect area = app.sftpPaneArea[dst];
+    Rect inner(area.x + 2.0f, area.y + 2.0f, std::max(0.0f, area.w - 4.0f), std::max(0.0f, area.h - 4.0f));
+    g.fillRound(inner, metrics::R_MD, t.accent.withA(0.06f));
+    g.strokeRound(inner, metrics::R_MD, t.accent.withA(0.9f), 1.5f);
+    if (d.targetFolder >= 0) {
+        // Dropping onto a folder row: outline the exact row that will receive the file.
+        for (const auto& row : app.sftpRows[dst]) {
+            if (row.index == d.targetFolder) {
+                g.fillRound(row.rect, metrics::R_XS, t.accent.withA(0.20f));
+                g.strokeRound(row.rect, metrics::R_XS, t.accent, 1.5f);
+                break;
+            }
+        }
+    }
 }
 
 void drawTransferRow(Ui& ui, const Palette& t, Rect r, Rect view, const Transfer& tr) {
@@ -778,21 +823,48 @@ void paintTransferQueue(App& app, Ui& ui, const Palette& t, Rect area, bool dock
 // Commands
 // ---------------------------------------------------------------------------------------------
 
-void enqueueTransfer(App& app, TransferDir dir) {
+// Queues a demo transfer. Toolbar buttons use the selected source entry (rowIndex < 0); drag &
+// drop names the dragged row explicitly. folderRow >= 0 targets that folder row in the destination
+// pane instead of its current directory.
+void enqueueTransfer(App& app, TransferDir dir, int rowIndex = -1, int folderRow = -1) {
     SftpState& s = app.sftp;
     const bool upload = dir == TransferDir::Upload;
     const Side source = upload ? Side::Local : Side::Remote;
+    const bool viaDrop = rowIndex >= 0;
     const char* noFileMsg = upload ? "Select a file to upload \xE2\x80\x94 folder transfer isn't supported yet."
                                    : "Select a file to download \xE2\x80\x94 folder transfer isn't supported yet.";
-    const FileEntry* e = selectedEntryOf(s, source);
-    if (!e || e->kind == FileKind::Dir) {
-        app.addToast(ToastKind::Info, noFileMsg);
-        return;
+    const FileEntry* e = nullptr;
+    if (viaDrop) {
+        const std::vector<FileEntry>* list = upload ? s.localEntries() : s.remoteEntries();
+        if (list && rowIndex < (int)list->size())
+            e = &(*list)[(size_t)rowIndex];
+        if (!e)
+            return;  // source listing changed under the drag: drop is a silent no-op
+        if (e->kind == FileKind::Dir) {
+            app.addToast(ToastKind::Info, "Folder transfer isn't supported yet.");
+            return;
+        }
+    } else {
+        e = selectedEntryOf(s, source);
+        if (!e || e->kind == FileKind::Dir) {
+            app.addToast(ToastKind::Info, noFileMsg);
+            return;
+        }
+    }
+    std::string folderName;
+    if (folderRow >= 0) {
+        const std::vector<FileEntry>* destList = upload ? s.remoteEntries() : s.localEntries();
+        if (destList && folderRow < (int)destList->size() && (*destList)[(size_t)folderRow].kind == FileKind::Dir)
+            folderName = (*destList)[(size_t)folderRow].name;
     }
     FileEntry entry = *e;
     Side destSide = upload ? Side::Remote : Side::Local;
     std::string destPath = upload ? remoteKeyOf(s) : localKeyOf(s);
     std::string destLabel = upload ? destPath : (s.localPath.empty() ? std::string("C:") : s.localPath.back());
+    if (!folderName.empty()) {
+        destPath = (destPath == "/" ? "/" + folderName : destPath + "/" + folderName);
+        destLabel = upload ? destPath : folderName;
+    }
 
     int id = s.takeId();
     uint64_t total = std::max<uint64_t>(entry.size, 1);
@@ -918,6 +990,11 @@ void paintSftp(App& app, Ui& ui, const Palette& t, float x, float y, float w, fl
     if (s.folderOpen || s.renameOpen)
         top += paintInlineBar(app, ui, t, x, top, w, false);
 
+    // Pane layout for this frame is captured by paintFilePane (used for drop hit-testing).
+    app.sftpPaneAreaValid[0] = app.sftpPaneAreaValid[1] = false;
+    app.sftpRows[0].clear();
+    app.sftpRows[1].clear();
+
     float bottom = y + h;
     float queueH = std::min(168.0f, std::max(0.0f, bottom - top));
     float panesTop = top;
@@ -931,6 +1008,7 @@ void paintSftp(App& app, Ui& ui, const Palette& t, float x, float y, float w, fl
                       Side::Remote, false);
     }
     paintTransferQueue(app, ui, t, Rect(x, bottom - queueH, w, queueH), false);
+    paintSftpDropMarks(app, ui, t);
 }
 
 // =============================================================================================
@@ -951,6 +1029,11 @@ void paintFilesDock(App& app, Ui& ui, const Palette& t, Rect rect) {
     if (s.folderOpen || s.renameOpen)
         top += paintInlineBar(app, ui, t, rect.x, top, rect.w, true);
 
+    // Pane layout for this frame is captured by paintFilePane (used for drop hit-testing).
+    app.sftpPaneAreaValid[0] = app.sftpPaneAreaValid[1] = false;
+    app.sftpRows[0].clear();
+    app.sftpRows[1].clear();
+
     float bottom = rect.b();
     float queueH = s.transfers.empty() ? 0.0f : std::min(136.0f, std::max(0.0f, bottom - top));
     float panesTop = top;
@@ -968,6 +1051,72 @@ void paintFilesDock(App& app, Ui& ui, const Palette& t, Rect rect) {
     }
     if (queueH > 0.0f)
         paintTransferQueue(app, ui, t, Rect(rect.x, bottom - queueH, rect.w, queueH), true);
+    paintSftpDropMarks(app, ui, t);
+}
+
+// =============================================================================================
+// Drag ghost (painted by shell.cpp above the shell content, below overlays and toasts)
+// =============================================================================================
+
+void paintSftpDragGhost(App& app, Ui& ui, const Palette& t, float w, float h) {
+    const SftpDrag& d = app.sftp.drag;
+    if (!d.active() || app.mode != AppMode::Unlocked || app.overlay != Overlay::None || app.updater.restartConfirm)
+        return;
+    Gfx& g = *ui.g;
+    const SftpState& s = app.sftp;
+    const bool upload = d.source == Side::Local;
+    std::string detail;
+    Color detailCol = t.muted;
+    if (d.targetValid) {
+        std::string folderName;
+        if (d.targetFolder >= 0) {
+            const std::vector<FileEntry>* destList = upload ? s.remoteEntries() : s.localEntries();
+            if (destList && d.targetFolder < (int)destList->size())
+                folderName = (*destList)[(size_t)d.targetFolder].name;
+        }
+        if (d.kind == FileKind::Dir) {
+            detail = "Folder transfer isn't supported yet";
+        } else {
+            std::string dest;
+            if (upload) {
+                dest = remoteKeyOf(s);
+                if (!folderName.empty())
+                    dest = dest == "/" ? "/" + folderName : dest + "/" + folderName;
+            } else {
+                dest = s.localPath.empty() ? std::string("C:") : s.localPath.back();
+                if (!folderName.empty())
+                    dest += "/" + folderName;
+            }
+            detail = std::string(upload ? "Upload to " : "Download to ") + dest;
+            detailCol = t.accent_text;
+        }
+    } else {
+        detail = upload ? "Drop on the Remote pane" : "Drop on the Local pane";
+    }
+
+    auto [icon, iconCol] = fileIcon(d.kind, t);
+    const float padX = 10.0f, iconSz = 16.0f, gap = 8.0f;
+    float nameW = std::min(g.textWidth(d.name, ts::SMALL_MEDIUM), 210.0f);
+    float detailW = std::min(g.textWidth(detail, ts::SMALL), 260.0f);
+    float gw = padX + iconSz + gap + std::max(nameW, detailW) + padX;
+    float gh = 6.0f + ts::SMALL_MEDIUM.lh + 1.0f + ts::SMALL.lh + 6.0f;
+    float gx = std::clamp(d.x + 16.0f, 8.0f, std::max(8.0f, w - gw - 8.0f));
+    float gy = d.y + 18.0f;
+    if (gy + gh > h - 8.0f)
+        gy = d.y - gh - 12.0f;  // flip above the pointer near the bottom edge
+    gy = std::clamp(gy, 8.0f, std::max(8.0f, h - gh - 8.0f));
+    Rect r(gx, gy, gw, gh);
+    g.shadow(r, metrics::R_MD, 4.0f, t.shadow);
+    g.fillRound(r, metrics::R_MD, t.panel);
+    g.strokeRound(r, metrics::R_MD, d.targetValid ? t.accent_line : t.hairline, 1.0f);
+    drawIcon(g, icon, Rect(r.x + padX, r.y + 6.0f + 0.5f, iconSz, iconSz), iconCol);
+    float tx = r.x + padX + iconSz + gap;
+    float tw = std::max(0.0f, r.w - (padX + iconSz + gap) - padX);
+    g.drawText(Rect(tx, r.y + 6.0f, tw, ts::SMALL_MEDIUM.lh), d.name, ts::SMALL_MEDIUM, t.text, HAlign::Left,
+               VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+    float detailY = r.y + 6.0f + ts::SMALL_MEDIUM.lh + 1.0f;
+    g.drawText(Rect(tx, detailY, tw, ts::SMALL.lh), detail, ts::SMALL, detailCol, HAlign::Left, VAlign::Middle,
+               (unsigned)TextFlags::Ellipsis);
 }
 
 // =============================================================================================
@@ -1057,6 +1206,16 @@ bool cmdSftp(App& app, const std::string& id) {
     if (cid == "sftp:download") {
         enqueueTransfer(app, TransferDir::Download);
         return true;
+    }
+    // In-app drag & drop: local row -> remote pane is an upload, remote row -> local pane a download.
+    {
+        Side dropFrom = Side::Local;
+        int dropRow = -1, dropFolder = -1;
+        if (parseSftpDropCommand(cid, dropFrom, dropRow, dropFolder)) {
+            enqueueTransfer(app, dropFrom == Side::Local ? TransferDir::Upload : TransferDir::Download, dropRow,
+                            dropFolder);
+            return true;
+        }
     }
 
     if (parseIndex(cid, "sftp:cancel:", idx)) {

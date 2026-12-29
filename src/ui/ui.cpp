@@ -23,10 +23,10 @@ void Ui::endFrame() {
     prevScrollAreas = scrollAreas;
 }
 
-void Ui::hit(const std::string& id, Rect r, bool focusable) {
+void Ui::hit(const std::string& id, Rect r, bool focusable, UiCursor cursor) {
     if (id.empty() || r.w <= 0 || r.h <= 0)
         return;
-    hits.push_back(Hit{id, r, focusable});
+    hits.push_back(Hit{id, r, focusable, cursor});
 }
 
 std::string Ui::hitAt(float x, float y) const {

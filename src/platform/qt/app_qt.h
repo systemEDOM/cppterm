@@ -184,16 +184,25 @@ struct CanvasController {
             w->update();
     }
 
-    // Native text cursor over focusable inputs; arrow everywhere else.
+    // Resize handles and active drags own the cursor; otherwise text cursor over focusable inputs,
+    // resize cursor over splitter hits, arrow everywhere else.
     void updateCursor() {
         if (!w)
             return;
         Qt::CursorShape shape = Qt::ArrowCursor;
-        for (auto it = ui->prevHits.rbegin(); it != ui->prevHits.rend(); ++it) {
-            if (it->rect.contains(mx, my)) {
-                if (it->focusable)
-                    shape = Qt::IBeamCursor;
-                break;
+        if (app->shellDrag != ShellDrag::None) {
+            shape = Qt::SizeHorCursor;
+        } else if (app->sftp.drag.active()) {
+            shape = app->sftp.drag.targetValid ? Qt::DragCopyCursor : Qt::ClosedHandCursor;
+        } else {
+            for (auto it = ui->prevHits.rbegin(); it != ui->prevHits.rend(); ++it) {
+                if (it->rect.contains(mx, my)) {
+                    if (it->cursor == UiCursor::ResizeH)
+                        shape = Qt::SizeHorCursor;
+                    else if (it->focusable)
+                        shape = Qt::IBeamCursor;
+                    break;
+                }
             }
         }
         if (w->cursor().shape() != shape)
@@ -205,8 +214,9 @@ struct CanvasController {
         my = (float)e->position().y();
         std::string oldHot = ui->hot;
         ui->mouseMove(mx, my);
+        app->onMouseMove(mx, my);
         updateCursor();
-        if (ui->hot != oldHot || leftDown)
+        if (ui->hot != oldHot || leftDown || app->shellDrag != ShellDrag::None || app->sftp.drag.active())
             w->update();
     }
     void mousePress(QMouseEvent* e, QWidget* widget) {
@@ -218,7 +228,8 @@ struct CanvasController {
         leftDown = true;
         ui->mouseMove(mx, my);
         ui->mouseDown(mx, my);
-        app->onMouseDown(mx, my);
+        app->onMouseDown(mx, my, ui->active, e->type() == QEvent::MouseButtonDblClick);
+        updateCursor();
         w->update();
     }
     void mouseRelease(QMouseEvent* e) {
@@ -229,10 +240,20 @@ struct CanvasController {
         leftDown = false;
         std::string clicked;
         ui->mouseUp(mx, my, clicked);
-        app->onMouseUp(mx, my);
-        if (!clicked.empty())
+        bool dragConsumed = app->onMouseUp(mx, my);
+        if (!clicked.empty() && !dragConsumed)
             app->dispatch(clicked);
+        updateCursor();
         afterUserAction();
+    }
+    // Window lost focus mid-gesture (Alt+Tab, native dialog): never leave a drag or press behind.
+    void focusLost() {
+        leftDown = false;
+        if (app->cancelDrag()) {
+            ui->active.clear();
+            updateCursor();
+            afterUserAction();
+        }
     }
     void wheel(QWheelEvent* e) {
         mx = (float)e->position().x();
@@ -306,6 +327,13 @@ struct CanvasController {
             return;
         }
         if (key == Qt::Key_Escape) {
+            if (app->cancelDrag()) {
+                // Escape cancels an in-flight resize / SFTP drag without firing the press as a click.
+                ui->active.clear();
+                updateCursor();
+                afterUserAction();
+                return;
+            }
             if (app->updater.restartConfirm) {
                 app->updater.restartConfirm = false;
                 app->updater.pendingSessions = 0;
@@ -342,6 +370,9 @@ struct CanvasController {
     void mousePressEvent(QMouseEvent* e) override {        \
         ctl.mousePress(e, this);                           \
     }                                                      \
+    void mouseDoubleClickEvent(QMouseEvent* e) override {  \
+        ctl.mousePress(e, this);                           \
+    }                                                      \
     void mouseReleaseEvent(QMouseEvent* e) override {      \
         ctl.mouseRelease(e);                               \
     }                                                      \
@@ -360,6 +391,7 @@ struct CanvasController {
     }                                                      \
     void focusOutEvent(QFocusEvent* e) override {          \
         QWidget::focusOutEvent(e);                         \
+        ctl.focusLost();                                   \
         update();                                          \
     }
 

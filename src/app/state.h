@@ -15,6 +15,15 @@ constexpr const char* DEMO_PASSWORD = "demo";
 #endif
 constexpr const char* CURRENT_VERSION = CPPTERM_VERSION;
 constexpr float FILES_DOCK_MIN_W = 1100.0f;
+// Resizable shell layout (logical px). The sidebar and Files dock keep clamps in App so paint and
+// pointer drags share one source of truth.
+constexpr float SIDEBAR_MIN_W = 220.0f;
+constexpr float SIDEBAR_MAX_W = 420.0f;
+constexpr float SIDEBAR_MIN_MAIN_W = 520.0f;  // narrowest main area kept while the sidebar grows
+constexpr float DOCK_MIN_W = 360.0f;          // narrowest Files dock while dragging the divider
+constexpr float DOCK_MAX_W = 720.0f;
+constexpr float DOCK_MIN_TERMINAL_W = 300.0f;  // terminal keeps at least this much beside the dock
+constexpr float SFTP_DRAG_THRESHOLD = 5.0f;    // pointer travel before a row press becomes a drag
 
 enum class AppMode { Onboarding, Locked, Unlocked };
 enum class ThemePref { Dark, Light, System };
@@ -205,6 +214,24 @@ struct Transfer {
     std::string error;
 };
 
+// In-app drag & drop between the Local and Remote panes. Pressing a row arms `Pending`; moving
+// past SFTP_DRAG_THRESHOLD promotes it to `Dragging` so plain clicks and double-clicks keep working.
+enum class SftpDragPhase { None, Pending, Dragging };
+struct SftpDrag {
+    SftpDragPhase phase = SftpDragPhase::None;
+    Side source = Side::Local;
+    int row = -1;      // source row index at press time (re-resolved by name on drop)
+    std::string name;  // source entry name (also the drag ghost label)
+    FileKind kind = FileKind::File;
+    float startX = 0.0f, startY = 0.0f;  // press position (drag threshold origin)
+    float x = 0.0f, y = 0.0f;            // current pointer position
+    Side target = Side::Remote;          // opposite pane
+    int targetFolder = -1;               // destination folder row under the pointer, or -1 for current dir
+    bool targetValid = false;            // pointer is over the opposite pane
+    bool active() const { return phase == SftpDragPhase::Dragging; }
+    void reset() { *this = SftpDrag{}; }
+};
+
 struct SftpState {
     std::vector<std::string> localPath, remotePath;
     std::map<std::string, std::vector<FileEntry>> localDirs, remoteDirs;
@@ -221,6 +248,7 @@ struct SftpState {
     bool connected = true;
     bool connecting = false;
     std::string error;
+    SftpDrag drag;
     static SftpState demo();
     static SftpState blank();
     int takeId() { return nextId++; }
@@ -229,6 +257,47 @@ struct SftpState {
     std::string localKey() const { return "/" + joinPath(localPath, "/"); }  // display helper
     static std::string joinPath(const std::vector<std::string>& parts, const std::string& sep);
 };
+
+// Drops are dispatched as command ids so demo (cmdSftp) and live (liveSftpCommand) enqueue through
+// their normal transfer paths. Format: "sftp:drop-upload:<srcRow>:<dstCode>" (local -> remote) or
+// "sftp:drop-download:<srcRow>:<dstCode>" (remote -> local); dstCode = folderRow + 1, 0 = current dir.
+inline std::string sftpDropCommandId(Side source, int srcRow, int folderRow) {
+    return std::string(source == Side::Local ? "sftp:drop-upload:" : "sftp:drop-download:") + std::to_string(srcRow) +
+           ":" + std::to_string(folderRow + 1);
+}
+inline bool parseSftpDropCommand(const std::string& id, Side& source, int& srcRow, int& folderRow) {
+    const std::string up = "sftp:drop-upload:", down = "sftp:drop-download:";
+    size_t pos = 0;
+    if (id.rfind(up, 0) == 0) {
+        source = Side::Local;
+        pos = up.size();
+    } else if (id.rfind(down, 0) == 0) {
+        source = Side::Remote;
+        pos = down.size();
+    } else
+        return false;
+    auto readInt = [&](int& out) {
+        size_t start = pos;
+        int v = 0;
+        while (pos < id.size() && id[pos] >= '0' && id[pos] <= '9' && pos - start < 7) {
+            v = v * 10 + (id[pos] - '0');
+            ++pos;
+        }
+        if (pos == start || (pos < id.size() && id[pos] >= '0' && id[pos] <= '9'))
+            return false;
+        out = v;
+        return true;
+    };
+    int row = 0, code = 0;
+    if (!readInt(row) || pos >= id.size() || id[pos] != ':')
+        return false;
+    ++pos;
+    if (!readInt(code) || pos != id.size())
+        return false;
+    srcRow = row;
+    folderRow = code - 1;  // 0 = current directory, n > 0 = folder row n - 1
+    return true;
+}
 
 struct SidebarFilter {
     enum Kind { All, Favorites, Group } kind = All;
