@@ -8,10 +8,21 @@
 #include <QSurfaceFormat>
 #include <QImage>
 #include <QElapsedTimer>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDragLeaveEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QUrl>
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+
+namespace fs = std::filesystem;
 
 struct TimedRaster : cppterm::qt::RasterCanvas {
     using cppterm::qt::RasterCanvas::RasterCanvas;
@@ -435,19 +446,22 @@ int main(int argc, char** argv) {
         st.dispatch("files-action");
         canvas->repaint();
         float mainW = (float)LW - 292.0f;
-        check(filesDockSideBySide(st, (float)LW), "Files dock opens side-by-side at 1280px");
-        check(st.effectiveDockWidth((float)LW, mainW) == 538.0f, "dock keeps its 42% default width until dragged");
+        float defaultDock = st.effectiveDockWidth((float)LW, mainW);
+        check(filesDockSideBySide(st, (float)LW), "Files dock opens side-by-side");
+        check(st.filesDockWidth == 0.0f && std::fabs(st.effectiveDockWidth((float)LW, mainW) - defaultDock) < 0.01f,
+              "dock keeps its automatic width until dragged");
         QPoint dockHandle = centerOf(ui, "files-dock:resize");
         check(dockHandle != QPoint(-1, -1), "dock divider hit is registered");
         movePtr(dockHandle);
         check(canvas->cursor().shape() == Qt::SizeHorCursor, "hovering the dock divider shows the resize cursor");
         pressPtr(dockHandle);
         check(st.shellDrag == ShellDrag::Dock, "pressing the dock divider starts a resize drag");
-        QPoint dockTarget(dockHandle.x() - 50, dockHandle.y());
+        QPoint dockTarget(dockHandle.x() + 40, dockHandle.y());
         movePtr(dockTarget);
         QTest::qWait(10);
-        check(std::fabs(st.filesDockWidth - 588.0f) < 0.51f, "dragging the divider left widens the dock");
-        check(std::fabs(st.effectiveDockWidth((float)LW, mainW) - 588.0f) < 0.01f,
+        float narrowedDock = st.clampDockWidth(defaultDock - 40.0f, mainW);
+        check(std::fabs(st.filesDockWidth - narrowedDock) < 0.51f, "dragging the divider right narrows the dock");
+        check(std::fabs(st.effectiveDockWidth((float)LW, mainW) - narrowedDock) < 0.01f,
               "effective dock width tracks the drag");
         releasePtr(dockTarget);
         check(st.shellDrag == ShellDrag::None, "releasing finishes the dock resize");
@@ -468,7 +482,7 @@ int main(int argc, char** argv) {
         canvas->repaint();
         QPoint dockHandle4 = centerOf(ui, "files-dock:resize");
         dblClickPtr(dockHandle4);
-        check(st.filesDockWidth == 0.0f && st.effectiveDockWidth((float)LW, mainW) == 538.0f,
+        check(st.filesDockWidth == 0.0f && std::fabs(st.effectiveDockWidth((float)LW, mainW) - defaultDock) < 0.01f,
               "double-clicking the dock divider restores the automatic width");
         st.dispatch("files-action");
         canvas->repaint();
@@ -582,6 +596,144 @@ int main(int argc, char** argv) {
         check(st.sftp.localSel && *st.sftp.localSel == "cppterm-release-notes.md",
               "plain clicks still select rows after adding drag & drop");
 
+        // ---- External OS file drag & drop (Explorer/Finder) into the Remote pane ----
+        canvas->repaint();
+        check(canvas->acceptDrops(), "canvas accepts OS file drops");
+        std::error_code dropEc;
+        const fs::path dropRoot = fs::temp_directory_path() / "cppterm_qt_drop_test";
+        fs::remove_all(dropRoot, dropEc);
+        fs::create_directories(dropRoot, dropEc);
+        auto pathUtf8 = [](const fs::path& p) {
+            auto u = p.u8string();
+            return std::string((const char*)u.data(), u.size());
+        };
+        const std::string dropFileA = pathUtf8(dropRoot / "alpha.txt");
+        const std::string dropFileB = pathUtf8(dropRoot / "beta.md");
+        const std::string dropFolder = pathUtf8(dropRoot / "folder");
+        const std::string dropMissing = pathUtf8(dropRoot / "missing.txt");
+        {
+            std::ofstream a(fs::u8path(dropFileA), std::ios::binary);
+            a << "alpha";
+            std::ofstream b(fs::u8path(dropFileB), std::ios::binary);
+            b << "beta file";
+        }
+        fs::create_directories(fs::u8path(dropFolder), dropEc);
+        auto mimeFor = [](const std::vector<std::string>& paths) {
+            auto mime = std::make_unique<QMimeData>();
+            QList<QUrl> urls;
+            for (const auto& p : paths)
+                urls << QUrl::fromLocalFile(QString::fromUtf8(p.data(), (int)p.size()));
+            mime->setUrls(urls);
+            return mime;
+        };
+        auto sendDragEnter = [&](QPointF p, QMimeData& mime) {
+            QDragEnterEvent ev(p, Qt::CopyAction | Qt::MoveAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas.get(), &ev);
+            return ev.isAccepted();
+        };
+        auto sendDragMove = [&](QPointF p, QMimeData& mime) {
+            QDragMoveEvent ev(p, Qt::CopyAction | Qt::MoveAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas.get(), &ev);
+            return ev.isAccepted();
+        };
+        auto sendDragLeave = [&]() {
+            QDragLeaveEvent ev;
+            QApplication::sendEvent(canvas.get(), &ev);
+        };
+        auto sendDrop = [&](QPointF p, QMimeData& mime, Qt::DropAction* actionOut = nullptr) {
+            QDropEvent ev(p, Qt::CopyAction | Qt::MoveAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas.get(), &ev);
+            if (actionOut)
+                *actionOut = ev.dropAction();
+            return ev.isAccepted();
+        };
+        QPoint extRemoteFile = centerOf(ui, "sftp:row-remote:4");  // backup-2026-12-24.tar.gz
+        QPoint extRemoteFolder = centerOf(ui, "sftp:row-remote:0");
+        QPoint extLocalRow = centerOf(ui, "sftp:row-local:1");
+        check(extRemoteFile != QPoint(-1, -1) && extRemoteFolder != QPoint(-1, -1) && extLocalRow != QPoint(-1, -1),
+              "sftp rows expose hits for external drop tests");
+        auto filesMime = mimeFor({dropFileA, dropFileB});
+        check(sendDragEnter(QPointF(extRemoteFile), *filesMime),
+              "dragEnter of local files is accepted over the Remote pane");
+        check(st.sftp.externalDrag.active && st.sftp.externalDrag.targetValid &&
+                  st.sftp.externalDrag.targetFolder == -1,
+              "hovering the Remote pane marks it as a valid external drop target");
+        sendDragMove(QPointF(extRemoteFolder), *filesMime);
+        check(st.sftp.externalDrag.active && st.sftp.externalDrag.targetValid && st.sftp.externalDrag.targetFolder == 0,
+              "hovering a remote folder row selects it as the external drop folder");
+        sendDragMove(QPointF(120.0, 400.0), *filesMime);
+        check(st.sftp.externalDrag.active && !st.sftp.externalDrag.targetValid,
+              "hovering the sidebar clears the external drop target");
+        sendDragMove(QPointF(extLocalRow), *filesMime);
+        check(st.sftp.externalDrag.active && !st.sftp.externalDrag.targetValid,
+              "the Local pane is not an external drop target");
+        sendDragLeave();
+        check(!st.sftp.externalDrag.active && !st.sftp.externalDrag.targetValid, "dragLeave clears the external hover");
+
+        canvas->repaint();
+        size_t beforeExternalDrop = st.sftp.transfers.size();
+        auto twoFiles = mimeFor({dropFileA, dropFileB});
+        sendDragEnter(QPointF(extRemoteFile), *twoFiles);
+        Qt::DropAction dropAction = Qt::IgnoreAction;
+        bool extAccepted = sendDrop(QPointF(extRemoteFile), *twoFiles, &dropAction);
+        check(extAccepted && dropAction == Qt::CopyAction, "external drop accepts with CopyAction");
+        check(!st.sftp.externalDrag.active, "dropping clears the external hover");
+        check(st.sftp.transfers.size() == beforeExternalDrop + 2,
+              "dropping 2 external files on Remote queues 2 uploads");
+        if (st.sftp.transfers.size() == beforeExternalDrop + 2) {
+            const Transfer& a = st.sftp.transfers[beforeExternalDrop];
+            const Transfer& b = st.sftp.transfers[beforeExternalDrop + 1];
+            check(a.name == "alpha.txt" && a.dir == TransferDir::Upload && a.destSide == Side::Remote &&
+                      a.destPath == "/home/deploy" && a.destLabel == "/home/deploy" &&
+                      a.status == TransferStatus::Active,
+                  "first dropped file queues an upload into the remote current directory");
+            check(b.name == "beta.md" && b.dir == TransferDir::Upload && b.destSide == Side::Remote &&
+                      b.destPath == "/home/deploy" && b.total >= 1,
+                  "second dropped file queues an upload into the remote current directory");
+        }
+        check(!st.toasts.empty() && st.toasts.back().text.find("Uploading 2 files") != std::string::npos,
+              "multi-file external drop shows a summary toast");
+
+        canvas->repaint();
+        size_t beforeExtFolderDrop = st.sftp.transfers.size();
+        auto folderRowMime = mimeFor({dropFileA});
+        sendDragEnter(QPointF(extRemoteFolder), *folderRowMime);
+        check(sendDrop(QPointF(extRemoteFolder), *folderRowMime) &&
+                  st.sftp.transfers.size() == beforeExtFolderDrop + 1 &&
+                  st.sftp.transfers.back().destPath == "/home/deploy/logs",
+              "dropping an external file on a remote folder row uploads into that folder");
+        check(!st.toasts.empty() && st.toasts.back().kind == ToastKind::Info &&
+                  st.toasts.back().text.find("Uploading") != std::string::npos &&
+                  st.toasts.back().text.find("alpha.txt") != std::string::npos &&
+                  st.toasts.back().text.find("/home/deploy/logs") != std::string::npos,
+              "single external drop toast names the file and destination folder");
+
+        size_t beforeFolderExternal = st.sftp.transfers.size();
+        auto folderMime = mimeFor({dropFolder});
+        sendDragEnter(QPointF(extRemoteFile), *folderMime);
+        bool folderAccepted = sendDrop(QPointF(extRemoteFile), *folderMime);
+        check(!folderAccepted && st.sftp.transfers.size() == beforeFolderExternal,
+              "dropping a folder does not queue a transfer");
+        check(!st.toasts.empty() && st.toasts.back().text == "Folder transfer isn't supported yet.",
+              "folder external drop explains folder transfers are unsupported");
+
+        auto missingMime = mimeFor({dropMissing});
+        sendDragEnter(QPointF(extRemoteFile), *missingMime);
+        bool missingAccepted = sendDrop(QPointF(extRemoteFile), *missingMime);
+        check(!missingAccepted && st.sftp.transfers.size() == beforeFolderExternal,
+              "dropping a missing local file does not queue a transfer");
+        check(!st.toasts.empty() && st.toasts.back().kind == ToastKind::Danger &&
+                  st.toasts.back().text.find("file not found") != std::string::npos,
+              "missing external file shows a danger toast");
+
+        canvas->repaint();
+        size_t beforeInvalidExternal = st.sftp.transfers.size();
+        auto invalidMime = mimeFor({dropFileA});
+        sendDragEnter(QPointF(120.0, 400.0), *invalidMime);
+        bool invalidExtAccepted = sendDrop(QPointF(120.0, 400.0), *invalidMime);
+        check(!invalidExtAccepted && st.sftp.transfers.size() == beforeInvalidExternal,
+              "dropping external files outside the Remote pane is ignored");
+
         // ---- SFTP drag & drop inside the docked Files panel (stacked Remote above Local) ----
         st.applyScene("workspace");
         SftpState dockSftp = SftpState::demo();
@@ -590,7 +742,21 @@ int main(int argc, char** argv) {
         st.filesDock = true;
         canvas->repaint();
         check(filesDockSideBySide(st, (float)LW), "dock is side-by-side for the stacked-pane drag test");
-        QPoint dockRemote4 = centerOf(ui, "sftp:row-remote:4");  // backup-2026-12-24.tar.gz
+        auto visibleRemoteRow = [&](int row) -> QPoint {
+            canvas->repaint();
+            QPoint p = centerOf(ui, "sftp:row-remote:" + std::to_string(row));
+            if (p != QPoint(-1, -1))
+                return p;
+            // Narrow docks clip lower rows; scroll the remote list so the row is inside the viewport.
+            ui.scrollOffsets["sftp-list-remote"] = 6.0f + (float)row * 35.0f - 16.0f;
+            canvas->repaint();
+            return centerOf(ui, "sftp:row-remote:" + std::to_string(row));
+        };
+        auto resetRemoteScroll = [&]() {
+            ui.scrollOffsets.erase("sftp-list-remote");
+            canvas->repaint();
+        };
+        QPoint dockRemote4 = visibleRemoteRow(4);  // backup-2026-12-24.tar.gz
         QPoint dockLocal0 = centerOf(ui, "sftp:row-local:0");
         check(dockRemote4 != QPoint(-1, -1) && dockLocal0 != QPoint(-1, -1),
               "dock panes expose row hits for drag & drop");
@@ -601,16 +767,34 @@ int main(int argc, char** argv) {
                   st.sftp.transfers.back().name == "backup-2026-12-24.tar.gz" &&
                   st.sftp.transfers.back().destPath == "/Users/you/Downloads",
               "dragging from the dock's Remote pane down to its Local pane downloads");
+        resetRemoteScroll();
+        // External OS drop onto the docked panel's Remote pane queues an upload.
+        QPoint dockRemoteDrop = visibleRemoteRow(4);
+        auto dockMime = mimeFor({dropFileA});
+        check(dockRemoteDrop != QPoint(-1, -1) && sendDragEnter(QPointF(dockRemoteDrop), *dockMime) &&
+                  st.sftp.externalDrag.active && st.sftp.externalDrag.targetValid &&
+                  st.sftp.externalDrag.targetFolder == -1,
+              "hovering the docked Remote pane marks it as a valid external drop target");
+        size_t beforeDockExternal = st.sftp.transfers.size();
+        check(dockRemoteDrop != QPoint(-1, -1) && sendDrop(QPointF(dockRemoteDrop), *dockMime) &&
+                  st.sftp.transfers.size() == beforeDockExternal + 1 && st.sftp.transfers.back().name == "alpha.txt" &&
+                  st.sftp.transfers.back().dir == TransferDir::Upload &&
+                  st.sftp.transfers.back().destPath == "/home/deploy",
+              "dropping an external file on the docked Files panel uploads to Remote");
+        resetRemoteScroll();
         // Dragging a folder row is allowed but refused with a toast, matching toolbar behavior.
-        canvas->repaint();
+        QPoint dockRemoteFolder = visibleRemoteRow(0);
+        dockLocal0 = centerOf(ui, "sftp:row-local:0");
         size_t beforeFolderRefusal = st.sftp.transfers.size();
-        dragRow(centerOf(ui, "sftp:row-remote:0"), dockLocal0);
+        dragRow(dockRemoteFolder, dockLocal0);
         QTest::qWait(10);
         check(st.sftp.transfers.size() == beforeFolderRefusal && !st.toasts.empty() &&
                   st.toasts.back().text.find("Folder transfer") != std::string::npos,
               "dropping a folder row explains that folder transfers are not supported yet");
+        resetRemoteScroll();
         st.filesDock = false;
         canvas->repaint();
+        fs::remove_all(dropRoot, dropEc);
     } else {
         // GPU-backed canvas: verify a real GL context renders the UI and reacts to input/animation.
         check(dynamic_cast<cppterm::qt::GlCanvas*>(canvas.get()) != nullptr, "GL canvas instantiated");

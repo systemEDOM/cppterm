@@ -1,7 +1,28 @@
+// Icon + version metadata for the single-file launcher stub (compiled by pack_single_exe.ps1).
+// The pack script generates sfx_stub_version.h next to the build outputs and passes its directory
+// with -I; the fallback values below only apply when compiling this RC manually.
+#if defined(__has_include)
+#if __has_include("sfx_stub_version.h")
+#include "sfx_stub_version.h"
+#endif
+#endif
+#ifndef CPPTERM_VERSION_MAJOR
+#define CPPTERM_VERSION_MAJOR 0
+#endif
+#ifndef CPPTERM_VERSION_MINOR
+#define CPPTERM_VERSION_MINOR 0
+#endif
+#ifndef CPPTERM_VERSION_PATCH
+#define CPPTERM_VERSION_PATCH 0
+#endif
+#ifndef CPPTERM_VERSION_STRING
+#define CPPTERM_VERSION_STRING "0.0.0"
+#endif
+
 1 ICON "assets/branding/favicon.ico"
 1 VERSIONINFO
-FILEVERSION 0,2,1,0
-PRODUCTVERSION 0,2,1,0
+FILEVERSION CPPTERM_VERSION_MAJOR,CPPTERM_VERSION_MINOR,CPPTERM_VERSION_PATCH,0
+PRODUCTVERSION CPPTERM_VERSION_MAJOR,CPPTERM_VERSION_MINOR,CPPTERM_VERSION_PATCH,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -11,11 +32,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "OmSoft"
       VALUE "FileDescription", "CppTerm"
-      VALUE "FileVersion", "0.2.1"
+      VALUE "FileVersion", CPPTERM_VERSION_STRING
       VALUE "InternalName", "CppTerm"
       VALUE "OriginalFilename", "CppTerm.exe"
       VALUE "ProductName", "CppTerm"
-      VALUE "ProductVersion", "0.2.1"
+      VALUE "ProductVersion", CPPTERM_VERSION_STRING
     END
   END
   BLOCK "VarFileInfo"

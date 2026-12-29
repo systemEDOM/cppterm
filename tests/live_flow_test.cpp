@@ -356,6 +356,33 @@ int main(int argc, char** argv) {
             std::ifstream dl(fs::u8path(downDir + "/hello.txt"), std::ios::binary);
             std::string got((std::istreambuf_iterator<char>(dl)), std::istreambuf_iterator<char>());
             CHECK_MSG(got == "hello sftp from cpp\n", "downloaded file content mismatch");
+            // External OS drop: upload a file from outside the Local pane's current directory.
+            std::string dropSrc = dir + "/dropped.txt";
+            {
+                std::ofstream f(fs::u8path(dropSrc), std::ios::binary);
+                f << "dropped from explorer\n";
+            }
+            h.frame();
+            Rect remotePane = h.app.sftpPaneArea[(int)Side::Remote];
+            CHECK_MSG(h.app.sftpPaneAreaValid[(int)Side::Remote] && remotePane.w > 0.0f,
+                      "expected live Remote pane geometry for external drop");
+            float dropX = remotePane.cx(), dropY = remotePane.cy();
+            for (const auto& row : h.app.sftpRows[(int)Side::Remote])
+                if (row.folder && row.rect.contains(dropX, dropY))
+                    dropY = remotePane.y + 10.0f;  // header strip: never a folder row
+            CHECK_MSG(h.app.updateExternalSftpDrop(dropX, dropY), "expected external drop hover over live Remote pane");
+            CHECK(h.app.sftp.externalDrag.active && h.app.sftp.externalDrag.targetValid);
+            CHECK_MSG(h.app.dropExternalSftpFiles(dropX, dropY, {dropSrc}),
+                      "expected live external file drop accepted");
+            bool droppedListed = false;
+            if (h.app.sftp.remoteEntries())
+                for (auto& e : *h.app.sftp.remoteEntries())
+                    if (e.name == "dropped.txt")
+                        droppedListed = true;
+            CHECK_MSG(droppedListed, "expected dropped.txt uploaded to remote SFTP directory");
+            CHECK_MSG(!h.app.sftp.transfers.empty() && h.app.sftp.transfers.back().name == "dropped.txt" &&
+                          h.app.sftp.transfers.back().status == TransferStatus::Done,
+                      "expected dropped.txt transfer Done");
             // screenshot of live dock at 1400x900
             h.app.dispatch("files-action");
             h.frame();  // close dock
@@ -395,6 +422,11 @@ int main(int argc, char** argv) {
         h.app.ie.exportPw = "correct-horse-battery";
         h.app.ie.exportPw2 = "correct-horse-battery";
         h.app.ie.exportName = "cppterm-flow-test.rustyterm";
+        h.frame();
+        h.clickHit("ie:export-submit");
+        CHECK_MSG(!h.app.ie.exportDone && h.app.ie.exportErrors.name == "Export files end in .cppterm.",
+                  "expected legacy .rustyterm export name rejected");
+        h.app.ie.exportName = "cppterm-flow-test.cppterm";
         h.frame();
         h.clickHit("ie:export-submit");
         CHECK_MSG(h.app.ie.exportDone && !h.app.ie.exportPath.empty() && fs::exists(fs::u8path(h.app.ie.exportPath)),

@@ -4,7 +4,11 @@
 #include <QtCore/qnamespace.h>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <vector>
+
+namespace fs = std::filesystem;
 
 namespace {
 std::string clipRead() {
@@ -280,10 +284,79 @@ void App::updateSftpDragTarget() {
     }
 }
 
+// OS file drags only target the visible Remote pane (full SFTP view or docked Files panel).
+bool App::updateExternalSftpDrop(float x, float y) {
+    SftpExternalDrag& d = sftp.externalDrag;
+    d.active = true;
+    d.targetValid = false;
+    d.targetFolder = -1;
+    if (mode != AppMode::Unlocked || overlay != Overlay::None || updater.restartConfirm)
+        return false;
+    const int remote = (int)Side::Remote;
+    if (!sftpPaneAreaValid[remote] || !sftpPaneArea[remote].contains(x, y))
+        return false;
+    d.targetValid = true;
+    for (const auto& r : sftpRows[remote]) {
+        if (r.folder && r.rect.contains(x, y)) {
+            d.targetFolder = r.index;
+            break;
+        }
+    }
+    return true;
+}
+
+void App::clearExternalSftpDrop() {
+    sftp.externalDrag.reset();
+}
+
+bool App::dropExternalSftpFiles(float x, float y, const std::vector<std::string>& paths) {
+    const bool overTarget = updateExternalSftpDrop(x, y);
+    const int folderRow = sftp.externalDrag.targetValid ? sftp.externalDrag.targetFolder : -1;
+    clearExternalSftpDrop();
+    if (!overTarget)
+        return false;
+    auto fileName = [](const fs::path& p) {
+        auto u = p.filename().u8string();
+        return std::string((const char*)u.data(), u.size());
+    };
+    std::vector<std::string> files;
+    for (const std::string& raw : paths) {
+        if (raw.empty())
+            continue;
+        const fs::path p = fs::u8path(raw);
+        std::error_code ec;
+        const fs::file_status st = fs::status(p, ec);
+        if (ec || st.type() == fs::file_type::not_found || st.type() == fs::file_type::none) {
+            addToast(ToastKind::Danger, "Couldn't upload: file not found: " + fileName(p));
+            continue;
+        }
+        if (st.type() == fs::file_type::directory) {
+            addToast(ToastKind::Info, "Folder transfer isn't supported yet.");
+            continue;
+        }
+        if (!fs::is_regular_file(st)) {
+            addToast(ToastKind::Danger, "Couldn't upload: not a regular file: " + fileName(p));
+            continue;
+        }
+        std::ifstream probe(p, std::ios::binary);
+        if (!probe) {
+            addToast(ToastKind::Danger, "Couldn't upload: can't read file: " + fileName(p));
+            continue;
+        }
+        files.push_back(raw);
+    }
+    if (files.empty())
+        return false;
+    sftp.pendingExternalUploads = std::move(files);
+    dispatch(sftpExternalDropCommandId(folderRow));
+    return true;
+}
+
 void App::onMouseDown(float x, float y, const std::string& hitId, bool doubleClick) {
     touchActivity();
     // A fresh press always starts clean, so a missed release (Alt+Tab, focus loss) can never stick.
     sftp.drag.reset();
+    sftp.externalDrag.reset();
     shellDrag = ShellDrag::None;
     if (mode != AppMode::Unlocked || overlay != Overlay::None || updater.restartConfirm)
         return;  // overlays and auth screens win over shell drags
@@ -412,6 +485,10 @@ bool App::cancelDrag() {
     }
     if (sftp.drag.phase != SftpDragPhase::None) {
         sftp.drag.reset();
+        return true;
+    }
+    if (sftp.externalDrag.active) {
+        sftp.externalDrag.reset();
         return true;
     }
     return false;

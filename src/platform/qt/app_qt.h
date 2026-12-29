@@ -15,6 +15,12 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QWheelEvent>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDragLeaveEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QUrl>
 #include <QInputMethodEvent>
 #include <QDir>
 #include <QFileInfo>
@@ -189,6 +195,8 @@ struct CanvasController {
     void updateCursor() {
         if (!w)
             return;
+        if (app->sftp.externalDrag.active)
+            return;  // the OS owns the drag cursor while an external file drop hovers
         Qt::CursorShape shape = Qt::ArrowCursor;
         if (app->shellDrag != ShellDrag::None) {
             shape = Qt::SizeHorCursor;
@@ -207,6 +215,81 @@ struct CanvasController {
         }
         if (w->cursor().shape() != shape)
             w->setCursor(shape);
+    }
+
+    // ---- OS file drags (Explorer/Finder) ----
+    bool mimeHasLocalFiles(const QMimeData* mime) const {
+        if (!mime || !mime->hasUrls())
+            return false;
+        for (const QUrl& url : mime->urls())
+            if (url.isLocalFile() && !url.toLocalFile().isEmpty())
+                return true;
+        return false;
+    }
+    std::vector<std::string> localPathsFromMime(const QMimeData* mime) const {
+        std::vector<std::string> out;
+        if (!mime || !mime->hasUrls())
+            return out;
+        for (const QUrl& url : mime->urls()) {
+            if (!url.isLocalFile())
+                continue;
+            const QByteArray u8 = url.toLocalFile().toUtf8();
+            if (!u8.isEmpty())
+                out.emplace_back(u8.constData(), (size_t)u8.size());
+        }
+        return out;
+    }
+    void externalDragHover(QDragMoveEvent* e, bool isEnter) {
+        if (!app) {
+            e->ignore();
+            return;
+        }
+        if (!mimeHasLocalFiles(e->mimeData())) {
+            app->clearExternalSftpDrop();
+            e->ignore();
+            updateCursor();
+            if (w)
+                w->update();
+            return;
+        }
+        mx = (float)e->position().x();
+        my = (float)e->position().y();
+        const bool over = app->updateExternalSftpDrop(mx, my);
+        if (over || isEnter) {
+            // Accepting dragEnter keeps dragMove events coming when the pointer later enters the
+            // Remote pane; invalid moves are ignored so the OS shows a no-drop cursor.
+            e->setDropAction(Qt::CopyAction);
+            e->accept();
+        } else
+            e->ignore();
+        if (w)
+            w->update();
+    }
+    void dragEnter(QDragEnterEvent* e) { externalDragHover(e, true); }
+    void dragMove(QDragMoveEvent* e) { externalDragHover(e, false); }
+    void dragLeave(QDragLeaveEvent* e) {
+        (void)e;
+        if (app)
+            app->clearExternalSftpDrop();
+        updateCursor();
+        if (w)
+            w->update();
+    }
+    void drop(QDropEvent* e) {
+        bool accepted = false;
+        if (app) {
+            mx = (float)e->position().x();
+            my = (float)e->position().y();
+            const std::vector<std::string> paths = localPathsFromMime(e->mimeData());
+            accepted = !paths.empty() && app->dropExternalSftpFiles(mx, my, paths);
+        }
+        if (accepted) {
+            e->setDropAction(Qt::CopyAction);
+            e->accept();
+        } else
+            e->ignore();
+        updateCursor();
+        afterUserAction();
     }
 
     void mouseMove(QMouseEvent* e) {
@@ -249,7 +332,9 @@ struct CanvasController {
     // Window lost focus mid-gesture (Alt+Tab, native dialog): never leave a drag or press behind.
     void focusLost() {
         leftDown = false;
-        if (app->cancelDrag()) {
+        const bool hadExternal = app->sftp.externalDrag.active;
+        app->clearExternalSftpDrop();
+        if (app->cancelDrag() || hadExternal) {
             ui->active.clear();
             updateCursor();
             afterUserAction();
@@ -376,6 +461,18 @@ struct CanvasController {
     void mouseReleaseEvent(QMouseEvent* e) override {      \
         ctl.mouseRelease(e);                               \
     }                                                      \
+    void dragEnterEvent(QDragEnterEvent* e) override {     \
+        ctl.dragEnter(e);                                  \
+    }                                                      \
+    void dragMoveEvent(QDragMoveEvent* e) override {       \
+        ctl.dragMove(e);                                   \
+    }                                                      \
+    void dragLeaveEvent(QDragLeaveEvent* e) override {     \
+        ctl.dragLeave(e);                                  \
+    }                                                      \
+    void dropEvent(QDropEvent* e) override {               \
+        ctl.drop(e);                                       \
+    }                                                      \
     void wheelEvent(QWheelEvent* e) override {             \
         ctl.wheel(e);                                      \
     }                                                      \
@@ -401,6 +498,7 @@ public:
     RasterCanvas(App& app, Ui& ui, Gfx& gfx) {
         setWindowTitle("CppTerm");
         setMouseTracking(true);
+        setAcceptDrops(true);
         setFocusPolicy(Qt::StrongFocus);
         setAttribute(Qt::WA_InputMethodEnabled, true);
         setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -423,6 +521,7 @@ public:
     GlCanvas(App& app, Ui& ui, Gfx& gfx) {
         setWindowTitle("CppTerm");
         setMouseTracking(true);
+        setAcceptDrops(true);
         setFocusPolicy(Qt::StrongFocus);
         setAttribute(Qt::WA_InputMethodEnabled, true);
         setMinimumSize(960, 600);

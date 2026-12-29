@@ -22,6 +22,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 QString uiLogPath() {
@@ -45,9 +54,45 @@ void uiMsgHandler(QtMsgType type, const QMessageLogContext&, const QString& msg)
     uiLog(QString("qt-%1: %2").arg(tag, msg));
     std::fprintf(stderr, "qt-%s: %s\n", tag, msg.toLocal8Bit().constData());
 }
+QIcon loadAppIcon(const std::string& assetsDir) {
+    const QString branding = QString::fromStdString(assetsDir) + "/branding/";
+    QIcon icon;
+    // Load every native size so the Windows taskbar, Task Manager, Alt-Tab and title bars can pick
+    // a crisp small icon instead of downscaling the 256 px artwork.
+    for (const char* size : {"16", "24", "32", "48", "64", "128", "256"}) {
+        const QString path = branding + "icon-" + size + ".png";
+        if (QFile::exists(path))
+            icon.addFile(path);
+    }
+    if (icon.isNull()) {
+        const QString ico = branding + "favicon.ico";
+        if (QFile::exists(ico))
+            icon.addFile(ico);
+    }
+    return icon;
+}
+#ifdef _WIN32
+// Stable taskbar identity: the single-file launcher runs the extracted copy from a
+// version-specific %LOCALAPPDATA%\CppTerm\runtime\<bundleId>\cppterm.exe, so without an explicit
+// AppUserModelID Windows treats each update as a different app. shell32 is already linked by Qt.
+void setAppUserModelId() {
+    using SetAumidFn = HRESULT(WINAPI*)(PCWSTR);
+    HMODULE shell = GetModuleHandleW(L"shell32.dll");
+    if (!shell)
+        shell = LoadLibraryW(L"shell32.dll");
+    if (!shell)
+        return;
+    auto setAumid = reinterpret_cast<SetAumidFn>(GetProcAddress(shell, "SetCurrentProcessExplicitAppUserModelID"));
+    if (setAumid)
+        setAumid(L"OmSoft.CppTerm");
+}
+#endif
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    setAppUserModelId();
+#endif
     qInstallMessageHandler(uiMsgHandler);
     QFile::remove(uiLogPath());
     uiLog("=== CppTerm Qt start ===");
@@ -224,7 +269,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    QIcon icon(QString::fromStdString(assetsDir + "/branding/icon-256.png"));
+    QIcon icon = loadAppIcon(assetsDir);
     if (!icon.isNull())
         QApplication::setWindowIcon(icon);
 

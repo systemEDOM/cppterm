@@ -274,7 +274,7 @@ float exportForm(App& app, Ui& ui, const Palette& t, float x, float y, float cw,
         float ftop = next(fh);
         if (draw)
             drawFormField(ui, "ie:export-name", x, ftop, cw, "File name", ie.exportName,
-                          "cppterm-export-2026-12-25.rustyterm", ie.exportErrors.name, destHint, t, false, false);
+                          "cppterm-export-2026-12-25.cppterm", ie.exportErrors.name, destHint, t, false, false);
     }
 
     return cy - y;
@@ -919,8 +919,8 @@ void ieExportSubmit(App& app) {
     std::string name = trim(ie.exportName);
     if (name.empty())
         e.name = "Name the export file.";
-    else if (name.size() < 10 || name.compare(name.size() - 10, 10, ".rustyterm") != 0)
-        e.name = "Export files end in .rustyterm.";
+    else if (name.size() < 8 || name.compare(name.size() - 8, 8, ".cppterm") != 0)
+        e.name = "Export files end in .cppterm.";
     if (ie.exportPlain) {
         if (!ie.exportAck)
             e.ack = "Confirm that you understand the file will be readable.";
@@ -1164,7 +1164,7 @@ void paintImportExport(App& app, Ui& ui, const Palette& t, float w, float h) {
     // Header band (px22 pt18 pb14, close 30x30, bottom hairline).
     float headerBottom = widgets::dialogHeader(
         ui, dlg, "Import & export",
-        "Move your vault between devices with a portable .rustyterm file. Nothing is uploaded anywhere.", t,
+        "Move your vault between devices with a portable .cppterm file. Nothing is uploaded anywhere.", t,
         "overlay:close");
 
     // Tabs band (px24 py10, bottom hairline_soft).
@@ -1173,7 +1173,7 @@ void paintImportExport(App& app, Ui& ui, const Palette& t, float w, float h) {
     widgets::segmented(ui, "ie:tab", dlg.x + 24.0f, tabsY + 10.0f, 252.0f, {"Export vault", "Import file"},
                        importTab ? 1 : 0, t);
     const std::string tabNote = importTab ? "Preview every change before anything is written."
-                                          : "A portable .rustyterm file of this vault's data.";
+                                          : "A portable .cppterm file of this vault's data.";
     float noteX = dlg.x + 24.0f + 252.0f + 10.0f;
     g.drawText(Rect(noteX, tabsY + 10.0f, std::max(0.0f, dlg.r() - 24.0f - noteX), 30.0f), tabNote, ts::SMALL, t.muted,
                HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);

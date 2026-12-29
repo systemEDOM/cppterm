@@ -1334,8 +1334,8 @@ void liveDoExport(App& app, LiveBackend& b) {
     if (name.empty()) {
         ie.exportErrors.name = "Name the export file.";
         bad = true;
-    } else if (name.size() < 11 || name.compare(name.size() - 10, 10, ".rustyterm") != 0) {
-        ie.exportErrors.name = "Export files end in .rustyterm.";
+    } else if (name.size() < 9 || name.compare(name.size() - 8, 8, ".cppterm") != 0) {
+        ie.exportErrors.name = "Export files end in .cppterm.";
         bad = true;
     }
     if (ie.exportPlain) {
@@ -1411,13 +1411,13 @@ void liveDoExport(App& app, LiveBackend& b) {
     std::string outPath;
     if (app.nativeDialogs) {
         outPath = platform::chooseSaveFile("Save CppTerm export", name,
-                                           {{"CppTerm export", "*.rustyterm *.json"}, {"All files", "*.*"}});
+                                           {{"CppTerm export", "*.cppterm"}, {"All files", "*.*"}});
         if (outPath.empty()) {
             app.addToast(ToastKind::Info, "Export cancelled");
             return;
         }
-        if (outPath.size() < 10 || outPath.compare(outPath.size() - 10, 10, ".rustyterm") != 0)
-            outPath += ".rustyterm";
+        if (outPath.size() < 8 || outPath.compare(outPath.size() - 8, 8, ".cppterm") != 0)
+            outPath += ".cppterm";
     } else {
         std::string dir = platform::documentsDir() + platform::pathSeparator() + "CppTerm";
         std::error_code ec;
@@ -1730,6 +1730,82 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
     if (id == "sftp:dock-close") {
         app.filesDock = false;
         return true;
+    }
+    // External OS file drops (Explorer/Finder): upload each dropped regular file into the current
+    // remote folder, or into the folder row under the pointer.
+    {
+        int externalFolder = -1;
+        if (parseSftpExternalDropCommand(id, externalFolder)) {
+            std::vector<std::string> paths;
+            paths.swap(s.pendingExternalUploads);
+            if (!b.sftpSsh) {
+                app.addToast(ToastKind::Danger, "SFTP is not connected");
+                return true;
+            }
+            if (paths.empty())
+                return true;
+            std::string rdir = remoteAbs(s.remotePath);
+            if (rdir.back() != '/')
+                rdir += "/";
+            if (externalFolder >= 0) {
+                auto* destEntries = s.remoteEntries();
+                if (destEntries && externalFolder < (int)destEntries->size() &&
+                    (*destEntries)[(size_t)externalFolder].kind == FileKind::Dir)
+                    rdir += (*destEntries)[(size_t)externalFolder].name + "/";
+            }
+            int okCount = 0, failCount = 0;
+            std::string firstError, singleName;
+            for (const std::string& path : paths) {
+                fs::path localPath = fs::u8path(path);
+                const std::string name = pathUtf8(localPath.filename());
+                std::error_code ec;
+                uint64_t size = fs::is_regular_file(localPath, ec) ? (uint64_t)fs::file_size(localPath, ec) : 0;
+                if (ec)
+                    size = 0;
+                const std::string finalPath = rdir + name;
+                const std::string partPath = finalPath + ".part";
+                auto t0 = std::chrono::steady_clock::now();
+                std::string err;
+                bool ok = b.sftpSsh->sftpUpload(path, partPath, nullptr, err);
+                if (ok)
+                    ok = b.sftpSsh->sftpRename(partPath, finalPath, err);
+                double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                Transfer tr;
+                tr.id = s.takeId();
+                tr.name = name;
+                tr.dir = TransferDir::Upload;
+                tr.destSide = Side::Remote;
+                tr.destPath = rdir;
+                tr.destLabel = rdir;
+                tr.entry = FileEntry{name, kindForName(name), size, ""};
+                tr.total = size;
+                tr.done = ok ? (double)size : 0;
+                tr.speed = secs > 0.001 ? (double)size / secs : 0;
+                tr.status = ok ? TransferStatus::Done : TransferStatus::Failed;
+                tr.error = ok ? "" : err;
+                s.transfers.push_back(tr);
+                if (ok) {
+                    ++okCount;
+                    singleName = name;
+                } else {
+                    ++failCount;
+                    if (firstError.empty())
+                        firstError = err;
+                }
+            }
+            refreshLiveSftpViews(app, b);
+            if (paths.size() == 1) {
+                if (okCount == 1)
+                    app.addToast(ToastKind::Success, "Uploaded “" + singleName + "”");
+                else
+                    app.addToast(ToastKind::Danger, "Upload failed: " + firstError);
+            } else if (failCount == 0)
+                app.addToast(ToastKind::Success, "Uploaded " + std::to_string(okCount) + " files");
+            else
+                app.addToast(ToastKind::Danger, std::to_string(failCount) + " of " + std::to_string(paths.size()) +
+                                                    " uploads failed: " + firstError);
+            return true;
+        }
     }
     if (!b.sftpSsh)
         return true;

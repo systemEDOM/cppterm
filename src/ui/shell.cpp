@@ -706,9 +706,25 @@ void paintStatusBar(App& app, Ui& ui, const Palette& t, float w, float y) {
 }
 
 // ---- Resize handle affordances ----
-// Handles are invisible at rest (snapshots stay untouched); hovering or dragging reveals a thin
-// accent hairline, a centered grip pill and the resize cursor. A small badge reports the width
-// while dragging.
+// At rest both handles show a quiet hint: a small centered grip pill on an accent seam that fades
+// out within ~50 px of the pill, so the affordance is discoverable without adding clutter along the
+// full height. Hovering or dragging amplifies it to a full-height accent hairline with a soft glow,
+// a larger grip pill and the resize cursor. A small badge reports the width while dragging.
+
+// Resting-state grip: shared by the sidebar edge and the Files dock divider so they read as siblings.
+constexpr float RESIZE_REST_GRIP_W = 3.0f;       // hover 4-5 px, drag 4-5 px
+constexpr float RESIZE_REST_GRIP_H = 26.0f;      // hover 40 px, drag 56 px
+constexpr float RESIZE_REST_GRIP_A = 0.45f;      // hover 0.8, drag 1.0
+constexpr float RESIZE_REST_SEAM_REACH = 48.0f;  // seam glow fades to 0 this far above/below the grip
+constexpr float RESIZE_REST_SEAM_A = 0.55f;      // accent strength where the seam meets the grip
+
+// Fades a 1px accent seam in and out around the grip so the resting hint stays local to the middle.
+void paintRestSeam(Gfx& g, float x, float cy, float reach, Color accent) {
+    if (reach <= 0.0f)
+        return;
+    g.linearGradient(Rect(x, cy - reach, 1.0f, reach), accent.withA(0.0f), accent.withA(RESIZE_REST_SEAM_A));
+    g.linearGradient(Rect(x, cy, 1.0f, reach), accent.withA(RESIZE_REST_SEAM_A), accent.withA(0.0f));
+}
 
 // Floating width readout that follows the pointer while a divider is dragged.
 void paintResizeBadge(Gfx& g, const Palette& t, float anchorX, float pointerY, const std::string& label, float w,
@@ -733,10 +749,16 @@ void paintSidebarResize(App& app, Ui& ui, const Palette& t, float sideW, float b
     bool dragging = app.shellDrag == ShellDrag::Sidebar;
     bool hover = !dragging && ui.isHot(id) && app.overlay == Overlay::None && !app.updater.restartConfirm;
     ui.hit(id, Rect(sideW - 8.0f, 0.0f, 8.0f, bodyH), false, UiCursor::ResizeH);
-    if (!dragging && !hover)
-        return;
     Palette tsb = t.sidebar();  // the sidebar keeps its navy palette in both themes
     Color accent = tsb.accent;
+    if (!dragging && !hover) {
+        // Quiet resting hint: a small grip pill centered on the edge inside a short accent seam.
+        const float cy = bodyH * 0.5f;
+        paintRestSeam(g, sideW - 1.0f, cy, std::min(RESIZE_REST_SEAM_REACH, bodyH * 0.5f), accent);
+        g.fillRound(Rect(sideW - 2.0f, cy - RESIZE_REST_GRIP_H * 0.5f, RESIZE_REST_GRIP_W, RESIZE_REST_GRIP_H), 1.5f,
+                    accent.withA(RESIZE_REST_GRIP_A));
+        return;
+    }
     float glowW = dragging ? 6.0f : 3.0f;
     g.fillRect(Rect(sideW - 2.0f - glowW, 0.0f, glowW, bodyH), accent.withA(dragging ? 0.16f : 0.08f));
     g.fillRect(Rect(sideW - 2.0f, 0.0f, 2.0f, bodyH), dragging ? accent : accent.withA(0.65f));
@@ -760,8 +782,14 @@ void paintDockResize(App& app, Ui& ui, const Palette& t, Rect content, float div
     bool dragging = app.shellDrag == ShellDrag::Dock;
     bool hover = !dragging && ui.isHot(id) && app.overlay == Overlay::None && !app.updater.restartConfirm;
     ui.hit(id, Rect(dividerX - 4.0f, content.y, 9.0f, content.h), false, UiCursor::ResizeH);
-    if (!dragging && !hover)
+    if (!dragging && !hover) {
+        // Same resting hint as the sidebar edge, centered on the hairline between terminal and dock.
+        const float cy = content.y + content.h * 0.5f;
+        paintRestSeam(g, dividerX, cy, std::min(RESIZE_REST_SEAM_REACH, content.h * 0.5f), t.accent);
+        g.fillRound(Rect(dividerX - 1.0f, cy - RESIZE_REST_GRIP_H * 0.5f, RESIZE_REST_GRIP_W, RESIZE_REST_GRIP_H), 1.5f,
+                    t.accent.withA(RESIZE_REST_GRIP_A));
         return;
+    }
     float glowW = dragging ? 5.0f : 2.0f;
     g.fillRect(Rect(dividerX - 1.0f - glowW, content.y, glowW, content.h), t.accent.withA(dragging ? 0.15f : 0.08f));
     g.fillRect(Rect(dividerX + 1.0f, content.y, glowW, content.h), t.accent.withA(dragging ? 0.15f : 0.08f));
@@ -1010,5 +1038,10 @@ bool cmdShell(App& app, const std::string& id) {
 }
 
 bool filesDockSideBySide(const App& app, float width) {
-    return app.filesDock && app.view == MainView::Terminal && width >= FILES_DOCK_MIN_W && !app.tabs.empty();
+    if (!app.filesDock || app.view != MainView::Terminal || app.tabs.empty())
+        return false;
+    // The dock needs room for its minimum width beside the terminal's minimum; the sidebar's actual
+    // width (collapsed or resized) is already accounted for by mainWidthFor.
+    const float mainW = app.mainWidthFor(width);
+    return mainW >= DOCK_MIN_W + DOCK_MIN_TERMINAL_W + 1.0f;
 }

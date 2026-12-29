@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <utility>
 
 // SFTP / Files lane: full-window dual-pane browser, docked Files panel, transfer queue and commands.
 // All coordinates are logical pixels; paint functions fill the rects handed to them by shell.cpp.
 
 using namespace cppterm::ui;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -586,23 +588,30 @@ void paintFilePane(App& app, Ui& ui, const Palette& t, Rect area, Side side, boo
     ui.scrollEnd();
 }
 
-// Highlights the destination pane (and folder row) while a row drag hovers a valid drop target.
+// Highlights the destination pane (and folder row) while a row or OS file drag hovers a valid
+// drop target. External OS drops always target the Remote pane.
 void paintSftpDropMarks(App& app, Ui& ui, const Palette& t) {
+    int dst = -1;
+    int targetFolder = -1;
     const SftpDrag& d = app.sftp.drag;
-    if (!d.active() || !d.targetValid)
-        return;
-    int dst = (int)d.target;
-    if (!app.sftpPaneAreaValid[dst])
+    if (d.active() && d.targetValid) {
+        dst = (int)d.target;
+        targetFolder = d.targetFolder;
+    } else if (app.sftp.externalDrag.active && app.sftp.externalDrag.targetValid) {
+        dst = (int)Side::Remote;
+        targetFolder = app.sftp.externalDrag.targetFolder;
+    }
+    if (dst < 0 || !app.sftpPaneAreaValid[dst])
         return;
     Gfx& g = *ui.g;
     Rect area = app.sftpPaneArea[dst];
     Rect inner(area.x + 2.0f, area.y + 2.0f, std::max(0.0f, area.w - 4.0f), std::max(0.0f, area.h - 4.0f));
     g.fillRound(inner, metrics::R_MD, t.accent.withA(0.06f));
     g.strokeRound(inner, metrics::R_MD, t.accent.withA(0.9f), 1.5f);
-    if (d.targetFolder >= 0) {
+    if (targetFolder >= 0) {
         // Dropping onto a folder row: outline the exact row that will receive the file.
         for (const auto& row : app.sftpRows[dst]) {
-            if (row.index == d.targetFolder) {
+            if (row.index == targetFolder) {
                 g.fillRound(row.rect, metrics::R_XS, t.accent.withA(0.20f));
                 g.strokeRound(row.rect, metrics::R_XS, t.accent, 1.5f);
                 break;
@@ -991,10 +1000,6 @@ void paintSftp(App& app, Ui& ui, const Palette& t, float x, float y, float w, fl
         top += paintInlineBar(app, ui, t, x, top, w, false);
 
     // Pane layout for this frame is captured by paintFilePane (used for drop hit-testing).
-    app.sftpPaneAreaValid[0] = app.sftpPaneAreaValid[1] = false;
-    app.sftpRows[0].clear();
-    app.sftpRows[1].clear();
-
     float bottom = y + h;
     float queueH = std::min(168.0f, std::max(0.0f, bottom - top));
     float panesTop = top;
@@ -1030,10 +1035,6 @@ void paintFilesDock(App& app, Ui& ui, const Palette& t, Rect rect) {
         top += paintInlineBar(app, ui, t, rect.x, top, rect.w, true);
 
     // Pane layout for this frame is captured by paintFilePane (used for drop hit-testing).
-    app.sftpPaneAreaValid[0] = app.sftpPaneAreaValid[1] = false;
-    app.sftpRows[0].clear();
-    app.sftpRows[1].clear();
-
     float bottom = rect.b();
     float queueH = s.transfers.empty() ? 0.0f : std::min(136.0f, std::max(0.0f, bottom - top));
     float panesTop = top;
@@ -1206,6 +1207,61 @@ bool cmdSftp(App& app, const std::string& id) {
     if (cid == "sftp:download") {
         enqueueTransfer(app, TransferDir::Download);
         return true;
+    }
+    // External OS file drops (Explorer/Finder): upload each dropped regular file into the Remote
+    // pane's current folder, or into the folder row under the pointer.
+    {
+        int externalFolder = -1;
+        if (parseSftpExternalDropCommand(cid, externalFolder)) {
+            std::vector<std::string> paths;
+            paths.swap(s.pendingExternalUploads);
+            std::string destPath = remoteKeyOf(s);
+            if (externalFolder >= 0) {
+                const std::vector<FileEntry>* destList = s.remoteEntries();
+                if (destList && externalFolder < (int)destList->size() &&
+                    (*destList)[(size_t)externalFolder].kind == FileKind::Dir) {
+                    const std::string& folderName = (*destList)[(size_t)externalFolder].name;
+                    destPath = destPath == "/" ? "/" + folderName : destPath + "/" + folderName;
+                }
+            }
+            std::vector<std::string> uploaded;
+            for (const std::string& path : paths) {
+                fs::path p = fs::u8path(path);
+                std::error_code ec;
+                if (!fs::is_regular_file(p, ec))
+                    continue;
+                uint64_t size = (uint64_t)fs::file_size(p, ec);
+                if (ec)
+                    size = 0;
+                auto u = p.filename().u8string();
+                std::string name((const char*)u.data(), u.size());
+                int id = s.takeId();
+                uint64_t total = std::max<uint64_t>(size, 1);
+                double duration = 1.6 + (double)(id % 4) * 0.45;
+                double speed = (double)total / duration;
+                Transfer tr;
+                tr.id = id;
+                tr.name = name;
+                tr.dir = TransferDir::Upload;
+                tr.destSide = Side::Remote;
+                tr.destPath = destPath;
+                tr.destLabel = destPath;
+                tr.entry = FileEntry{name, kindForName(name), size, "25 Dec 2026"};
+                tr.total = total;
+                tr.done = 0.0;
+                tr.speed = speed;
+                tr.status = TransferStatus::Active;
+                s.transfers.push_back(tr);
+                uploaded.push_back(name);
+            }
+            if (uploaded.size() == 1)
+                app.addToast(ToastKind::Info,
+                             std::string("Uploading ") + LQUOTE + uploaded[0] + RQUOTE + " " + ARROW + " " + destPath);
+            else if (uploaded.size() > 1)
+                app.addToast(ToastKind::Info,
+                             "Uploading " + std::to_string(uploaded.size()) + " files " + ARROW + " " + destPath);
+            return true;
+        }
     }
     // In-app drag & drop: local row -> remote pane is an upload, remote row -> local pane a download.
     {

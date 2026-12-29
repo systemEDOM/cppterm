@@ -14,6 +14,10 @@ if (-not $Version) {
         throw "Could not read the project version from CMakeLists.txt; pass -Version explicitly."
     }
 }
+$verMatch = [regex]::Match($Version, '^(\d+)\.(\d+)\.(\d+)')
+if (-not $verMatch.Success) {
+    throw "Cannot derive a numeric version from '$Version' for the single-file launcher resources."
+}
 if (-not $Output) { $Output = "dist\CppTerm-$Version-x64.exe" }
 $bin = Join-Path $root $BuildDir
 if (-not (Test-Path (Join-Path $bin "cppterm.exe"))) {
@@ -41,13 +45,24 @@ $rootUnix = ConvertTo-MsysPath $root
 $binUnix = ConvertTo-MsysPath $bin
 
 Write-Host "Compiling single-file launcher tools (stub + packer)..."
+# Version metadata for the stub comes from the project version resolved above (shared with the
+# app's own resource via tools/cppterm.rc.in; the stub only differs in OriginalFilename).
+$stubVersionHeader = Join-Path $bin "sfx_stub_version.h"
+$stubVersionLines = @(
+    "#define CPPTERM_VERSION_MAJOR $($verMatch.Groups[1].Value)"
+    "#define CPPTERM_VERSION_MINOR $($verMatch.Groups[2].Value)"
+    "#define CPPTERM_VERSION_PATCH $($verMatch.Groups[3].Value)"
+    "#define CPPTERM_VERSION_STRING `"$Version`""
+)
+[System.IO.File]::WriteAllLines($stubVersionHeader, $stubVersionLines, (New-Object System.Text.UTF8Encoding($false)))
 $compile = "export MSYSTEM=UCRT64; export PATH=/ucrt64/bin:`$PATH; cd '$rootUnix' || exit 1; " +
-    "windres -I . tools/sfx_stub.rc -O coff -o '$binUnix/sfx_stub_res.o' || exit 1; " +
+    "windres -I '$binUnix' -I . tools/sfx_stub.rc -O coff -o '$binUnix/sfx_stub_res.o' || exit 1; " +
     "g++ -std=c++20 -Os -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -c tools/sfx_stub.cpp -o '$binUnix/sfx_stub.o' || exit 1; " +
     "g++ '$binUnix/sfx_stub.o' '$binUnix/sfx_stub_res.o' -o '$binUnix/sfx_stub.exe' -s -static -static-libgcc -static-libstdc++ -llzma || exit 1; " +
     "g++ -std=c++20 -O2 -municode -DUNICODE -D_UNICODE -DNOMINMAX tools/sfx_pack.cpp -o '$binUnix/sfx_pack.exe' -static -static-libgcc -static-libstdc++ -llzma || exit 1"
 & $bash -lc $compile
 if ($LASTEXITCODE -ne 0) { throw "Failed to compile single-file launcher tools ($LASTEXITCODE)" }
+Remove-Item $stubVersionHeader -ErrorAction SilentlyContinue
 
 # --- collect the runtime payload (same files windeployqt deploys; no test executables) -------
 $files = New-Object System.Collections.Generic.List[object]

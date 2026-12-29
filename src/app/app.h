@@ -170,6 +170,10 @@ public:
     // Escape / focus loss: aborts any in-progress resize or SFTP drag; true when one was active.
     bool cancelDrag();
     void updateSftpDragTarget();
+    // External OS file drags: hover feedback on the Remote pane and upload dispatch.
+    bool updateExternalSftpDrop(float x, float y);
+    void clearExternalSftpDrop();
+    bool dropExternalSftpFiles(float x, float y, const std::vector<std::string>& paths);
     bool onWheel(float delta);
     bool onText(const std::string& utf8);
     bool onKey(int key, bool ctrl, bool shift, bool alt);

@@ -56,7 +56,7 @@ std::vector<MenuItem> buildItems(const App& app, Gfx& g, float w) {
     std::string filesHelper;
     if (filesOn && !app.filesDock && app.view == MainView::Sftp)
         filesHelper = "On — Files is open. Choose to hide.";
-    else if (filesOn && w < FILES_DOCK_MIN_W)
+    else if (filesOn && app.filesDock && !filesDockSideBySide(app, w))
         filesHelper = "On — full window while the window is narrow. Choose to hide.";
     else if (filesOn)
         filesHelper = "On — docked beside the terminal. Choose to hide.";

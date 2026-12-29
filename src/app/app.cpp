@@ -873,6 +873,11 @@ bool App::tick(double nowSec) {
 // ------------------------- event entry points -------------------------
 // Pointer handlers (onMouseDown / onMouseMove / onMouseUp / cancelDrag) live in actions.cpp.
 void App::paint(Ui& ui) {
+    // Drop targets are only valid for the frame that painted them (a closed SFTP pane must never
+    // accept drops using stale geometry).
+    sftpPaneAreaValid[0] = sftpPaneAreaValid[1] = false;
+    sftpRows[0].clear();
+    sftpRows[1].clear();
     // window logical size passed via ui.g dimensions / scale
     float w = (float)ui.g->pixelWidth() / ui.g->scale();
     float h = (float)ui.g->pixelHeight() / ui.g->scale();

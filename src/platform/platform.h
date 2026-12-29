@@ -15,7 +15,7 @@ std::string documentsDir();
 std::string localAppDataDir();
 bool systemPrefersDark();
 
-// Native file dialogs. filters: pairs of (description, glob patterns e.g. "*.rustyterm *.json").
+// Native file dialogs. filters: pairs of (description, glob patterns e.g. "*.cppterm").
 // Return an empty string when cancelled/unavailable.
 std::string chooseOpenFile(const std::string& title, const std::vector<std::pair<std::string, std::string>>& filters);
 std::string chooseSaveFile(const std::string& title, const std::string& defaultName,

@@ -140,7 +140,7 @@ std::map<std::string, std::vector<FileEntry>> localDirs() {
     m["/Users/you/Desktop"] = {};
     m["/Users/you/Documents"] = {
         fileE("runbook-ssh-keys.md", FileKind::Markdown, 9420, "21 Dec 2026"),
-        fileE("cppterm-export-2026-12-25.rustyterm", FileKind::Archive, 42800, "25 Dec 2026"),
+        fileE("cppterm-export-2026-12-25.cppterm", FileKind::Archive, 42800, "25 Dec 2026"),
         fileE("team-onboarding.md", FileKind::Markdown, 14208, "14 Dec 2026"),
     };
     m["/Users/you/Downloads"] = {

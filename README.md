@@ -167,9 +167,10 @@ open build-qt/cppterm.app
 - **Real local port forwarding (`-L`)**: one TCP listener per running local rule; each accepted
   client opens an authenticated direct-tcpip channel through the connected host.
 - **Encrypted and plaintext export v1**: same envelope, field ordering, AAD, Argon2id and
-  base64 rules as the Rust app; the `.rustyterm` extension and `rustyterm-export` envelope
-  format id are kept unchanged for interoperability with RustyTerm exports. New exports default
-  to `Documents\CppTerm\<name>.rustyterm` (headless) or the native save dialog (GUI).
+  base64 rules as the Rust app; the `rustyterm-export` envelope format id and AAD are kept
+  unchanged for interoperability with existing exports, while new exports use the `.cppterm`
+  extension. Exports default to `Documents\CppTerm\<name>.cppterm` (headless) or the native
+  save dialog (GUI).
 - **Live vault-backed CRUD**: hosts, inline groups, generated Ed25519 OpenSSH keys, known hosts,
   snippets, forwarding rules, settings and workspace layout are persisted to the vault /
   `workspace.json`. Restored tabs come back disconnected and reconnect without re-prompting for a
@@ -222,8 +223,9 @@ Cross-platform source notes:
   directory with one-time migration from the pre-rename `RustyTerm` directory; POSIX
   credential-file fallback.
 - `src/app/live.cpp` — portable local paths, `/` + `\` home parsing, platform clipboard/theme/paths;
-  export extension/format kept Rust-compatible; updater worker/UI orchestration (Windows x64
-  self-update; other platforms show the manual GitHub download path).
+  export envelope format kept Rust-compatible (user-facing extension `.cppterm`); updater
+  worker/UI orchestration (Windows x64 self-update; other platforms show the manual GitHub
+  download path).
 - `CMakeLists.txt` — Qt 6.2+ target `cppterm` for Windows (MSYS2/MinGW), Linux and macOS, plus
   `core_test`, `live_flow_qt_test` and `qt_ui_test` targets.
 

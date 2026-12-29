@@ -11,7 +11,7 @@
 
 constexpr const char* DEMO_PASSWORD = "demo";
 #ifndef CPPTERM_VERSION
-#define CPPTERM_VERSION "0.2.2"
+#define CPPTERM_VERSION "0.2.3"
 #endif
 constexpr const char* CURRENT_VERSION = CPPTERM_VERSION;
 constexpr float FILES_DOCK_MIN_W = 1100.0f;
@@ -156,7 +156,7 @@ enum class ImportStage { Pick, Preview };
 enum class ImportFile { Encrypted, Plain };
 
 inline std::string importFileName(ImportFile f) {
-    return f == ImportFile::Encrypted ? "cppterm-export-2026-12-25.rustyterm" : "cppterm-laptop-plain.rustyterm";
+    return f == ImportFile::Encrypted ? "cppterm-export-2026-12-25.cppterm" : "cppterm-laptop-plain.cppterm";
 }
 inline std::string importFileMeta(ImportFile f) {
     return f == ImportFile::Encrypted ? "encrypted · 42.8 KB · exported 25 Dec 2026"
@@ -179,7 +179,7 @@ struct ImportExportState {
     bool exportPlain = false;
     bool exportAck = false;
     std::string exportPw, exportPw2;
-    std::string exportName = "cppterm-export-2026-12-25.rustyterm";
+    std::string exportName = "cppterm-export-2026-12-25.cppterm";
     IeErrors exportErrors;
     bool exportDone = false;
     ImportFile importFile = ImportFile::Encrypted;
@@ -232,6 +232,15 @@ struct SftpDrag {
     void reset() { *this = SftpDrag{}; }
 };
 
+// OS drag (Explorer/Finder) hovering the Remote pane. Regular files dropped there upload to the
+// remote folder under the pointer, or the current remote directory.
+struct SftpExternalDrag {
+    bool active = false;
+    bool targetValid = false;
+    int targetFolder = -1;
+    void reset() { *this = SftpExternalDrag{}; }
+};
+
 struct SftpState {
     std::vector<std::string> localPath, remotePath;
     std::map<std::string, std::vector<FileEntry>> localDirs, remoteDirs;
@@ -249,6 +258,8 @@ struct SftpState {
     bool connecting = false;
     std::string error;
     SftpDrag drag;
+    SftpExternalDrag externalDrag;
+    std::vector<std::string> pendingExternalUploads;  // absolute local paths awaiting dispatch
     static SftpState demo();
     static SftpState blank();
     int takeId() { return nextId++; }
@@ -296,6 +307,27 @@ inline bool parseSftpDropCommand(const std::string& id, Side& source, int& srcRo
         return false;
     srcRow = row;
     folderRow = code - 1;  // 0 = current directory, n > 0 = folder row n - 1
+    return true;
+}
+
+// External OS drops have no source row. Same destination encoding: "sftp:drop-external:<folderRow+1>".
+inline std::string sftpExternalDropCommandId(int folderRow) {
+    return "sftp:drop-external:" + std::to_string(folderRow + 1);
+}
+inline bool parseSftpExternalDropCommand(const std::string& id, int& folderRow) {
+    const std::string prefix = "sftp:drop-external:";
+    if (id.rfind(prefix, 0) != 0)
+        return false;
+    size_t pos = prefix.size();
+    if (pos >= id.size() || id.size() - pos > 7)
+        return false;
+    int code = 0;
+    for (size_t i = pos; i < id.size(); ++i) {
+        if (id[i] < '0' || id[i] > '9')
+            return false;
+        code = code * 10 + (id[i] - '0');
+    }
+    folderRow = code - 1;
     return true;
 }
 
