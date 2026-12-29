@@ -135,38 +135,48 @@ float settingsBody(App& app, Ui& ui, const Palette& t, float x, float y, float c
     // ---- Security ----
     {
         const std::string lockHelp =
-            app.live ? "Lock the vault after this much idle time."
-                     : "Lock the vault after this much idle time. The demo stores the preference only.";
+            app.live
+                ? "Lock the vault after this much idle time. Choose Always to keep it unlocked until you lock it "
+                  "manually or quit."
+                : "Lock the vault after this much idle time. Choose Always to keep it unlocked. The demo stores the "
+                  "preference only.";
         const float segW = 258.0f;
         float lockBlockW = innerW - 16.0f - segW;
         float lockRowH = settingRowHeight(g, lockHelp, lockBlockW, 30.0f);
         const std::string discHelp = "When the vault locks, open SSH sessions close and scrollback is cleared.";
         float discH = switchRowHeight(g, discHelp, innerW);
+#ifdef _WIN32
+        const std::string deviceHelp =
+            "Unlock with this PC's saved key in Windows Credential Manager without your master password. Turn off "
+            "to forget this device.";
+#else
+        const std::string deviceHelp =
+            "Unlock with this device's saved key without your master password. Turn off to forget this device.";
+#endif
+        float deviceH = app.live ? switchRowHeight(g, deviceHelp, innerW) : 0.0f;
         const std::string noteTitle = "Secrets stay sealed";
         const std::string noteBody =
             "Host passwords, private keys and key passphrases are encrypted by the vault. They are never shown in the "
             "sidebar, terminal, exports or logs unless you unlock them.";
         float noteH = widgets::noteHeight(g, innerW, noteTitle, noteBody, t);
-        float cardH = cardPad + lockRowH + rowGap + discH + rowGap + noteH + cardPad;
+        float cardH =
+            cardPad + lockRowH + rowGap + discH + rowGap + (app.live ? deviceH + rowGap : 0.0f) + noteH + cardPad;
         float cardTop = beginSection("Security", cardH);
         if (draw) {
             float ry = cardTop + cardPad;
             drawSettingText(g, t, cardX, ry, lockBlockW, "Auto-lock", lockHelp);
-            static const int lockOpts[4] = {5, 15, 30, 60};
-            int lockIdx = 0, best = 1 << 30;
-            for (int i = 0; i < 4; ++i) {
-                int d = std::abs(st.autoLockMin - lockOpts[i]);
-                if (d < best) {
-                    best = d;
-                    lockIdx = i;
-                }
-            }
+            const int lockIdx = st.autoLockMin == 0 ? 2 : (st.autoLockMin == 30 ? 1 : 0);
             widgets::segmented(ui, "settings-autolock", cardX + innerW - segW, ry + (lockRowH - 30.0f) * 0.5f, segW,
-                               {"5 min", "15 min", "30 min", "60 min"}, lockIdx, t);
+                               {"10 min", "30 min", "Always"}, lockIdx, t);
             ry += lockRowH + rowGap;
             widgets::switchRow(ui, "settings-lock-disconnect", cardX, ry, innerW, "Lock disconnects sessions", discHelp,
                                st.lockDisconnects, true, t);
             ry += discH + rowGap;
+            if (app.live) {
+                widgets::switchRow(ui, "settings-remember-device", cardX, ry, innerW, "Remember this device",
+                                   deviceHelp, app.canUnlockWithDevice(), true, t);
+                ry += deviceH + rowGap;
+            }
             widgets::note(ui, cardX, ry, innerW, NoteTone::Info, Icon::ShieldCheck, noteTitle, noteBody, t);
         }
     }
@@ -450,25 +460,26 @@ bool cmdSettings(App& app, const std::string& id) {
         return true;
     }
 
-    // Auto-lock
+    // Auto-lock: 10 min, 30 min, Always (0 = never auto-lock)
     if (id == "settings-autolock:0") {
-        st.autoLockMin = 5;
+        st.autoLockMin = 10;
         return true;
     }
     if (id == "settings-autolock:1") {
-        st.autoLockMin = 15;
-        return true;
-    }
-    if (id == "settings-autolock:2") {
         st.autoLockMin = 30;
         return true;
     }
-    if (id == "settings-autolock:3") {
-        st.autoLockMin = 60;
+    if (id == "settings-autolock:2") {
+        st.autoLockMin = 0;
         return true;
     }
     if (id == "settings-lock-disconnect") {
         st.lockDisconnects = !st.lockDisconnects;
+        return true;
+    }
+    if (id == "settings-remember-device") {
+        if (app.live)
+            app.setRememberDevice(!app.canUnlockWithDevice());
         return true;
     }
 

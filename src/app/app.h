@@ -59,6 +59,7 @@ public:
     std::vector<Toast> toasts;
     int nextToastId = 1;
     double now = 0.0;
+    double lastActivityAt = 0.0;  // idle auto-lock timer base (same clock as now)
 
     // ---- resizable layout + pointer drag state ----
     float sidebarWidth = metrics::SIDEBAR_W;  // chosen sidebar width; collapse/expand preserves it
@@ -122,6 +123,7 @@ public:
     std::pair<int, std::string> passwordStrength() const;
     std::string busyLabel() const;
     bool canUnlockWithDevice() const;
+    void setRememberDevice(bool enabled);
 
     // ---- tabs (demo) ----
     Tab& connectHostDemo(const Host& host, bool immediate, bool asSplit = false, double now = 0.0);
@@ -147,6 +149,7 @@ public:
     // ---- toasts ----
     void addToast(ToastKind kind, const std::string& text);
     bool tick(double nowSec);  // returns true when a repaint is needed (live tasks/output, demo timers, toast expiry)
+    void touchActivity() { lastActivityAt = now; }
 
     // ---- layout sizing (logical px) ----
     float defaultDockWidth(float windowW) const;

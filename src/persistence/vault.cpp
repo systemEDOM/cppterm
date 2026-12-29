@@ -612,16 +612,8 @@ void Vault::autoLock() {
 }
 
 void Vault::explicitLock() {
-    if (db) {
-        std::string target = "RustyTerm:vault:" + meta_.vault_id;
-        credDelete(target);
-        std::string sql = "UPDATE vault_meta SET keychain_wrapped_dek = NULL, keychain_enabled = 0, updated_at = " +
-                          std::to_string(nowMillis()) + " WHERE id = 1;";
-        exec(sql.c_str());
-        meta_.keychain_enabled = false;
-        meta_.has_keychain = false;
-        meta_.keychain_wrapped_dek.clear();
-    }
+    // Manual locking zeroizes the DEK but keeps the remembered-device credential; forgetting
+    // this device is an explicit separate action (Settings toggle / forgetKeychain).
     autoLock();
 }
 
@@ -688,28 +680,10 @@ bool Vault::changeMasterPassword(const std::string& currentPw, const std::string
     return true;
 }
 
-bool Vault::enableKeychain(const std::string& masterPassword, std::string* err) {
+bool Vault::installKeychain(const uint8_t dek[32], std::string* err) {
     if (!db) {
         if (err)
             *err = "Vault is not open.";
-        return false;
-    }
-    // Verify master password by attempting an unwrap.
-    uint8_t kek[32];
-    if (!deriveKeyArgon2id(masterPassword, meta_.kdf_salt.data(), 16, (uint32_t)meta_.kdf_memory_kib,
-                           (uint32_t)meta_.kdf_iterations, (uint32_t)meta_.kdf_parallelism, kek)) {
-        if (err)
-            *err = "The master password is incorrect.";
-        return false;
-    }
-    std::string aad = meta_.vault_id + "|vault_meta|1|wrapped_dek";
-    std::vector<uint8_t> pt;
-    bool ok = aeadDecrypt(kek, meta_.wrapped_dek.data() + 1, aad, meta_.wrapped_dek.data() + 25,
-                          meta_.wrapped_dek.size() - 25, pt);
-    sodium_memzero(kek, 32);
-    if (!ok || pt.size() != 32) {
-        if (err)
-            *err = "The master password is incorrect.";
         return false;
     }
     uint8_t kc[32];
@@ -717,7 +691,7 @@ bool Vault::enableKeychain(const std::string& masterPassword, std::string* err) 
     uint8_t nonce[24];
     randomBytes(nonce, 24);
     std::string aadKc = meta_.vault_id + "|vault_meta|1|keychain_wrapped_dek";
-    std::vector<uint8_t> ct = aeadEncrypt(kc, nonce, aadKc, pt.data(), 32);
+    std::vector<uint8_t> ct = aeadEncrypt(kc, nonce, aadKc, dek, 32);
     std::vector<uint8_t> wrapped;
     wrapped.push_back(0x01);
     wrapped.insert(wrapped.end(), nonce, nonce + 24);
@@ -744,7 +718,61 @@ bool Vault::enableKeychain(const std::string& masterPassword, std::string* err) 
     meta_.keychain_wrapped_dek = wrapped;
     meta_.has_keychain = true;
     meta_.keychain_enabled = true;
+    return true;
+}
+
+bool Vault::enableKeychain(const std::string& masterPassword, std::string* err) {
+    if (!db) {
+        if (err)
+            *err = "Vault is not open.";
+        return false;
+    }
+    // Verify master password by attempting an unwrap.
+    uint8_t kek[32];
+    if (!deriveKeyArgon2id(masterPassword, meta_.kdf_salt.data(), 16, (uint32_t)meta_.kdf_memory_kib,
+                           (uint32_t)meta_.kdf_iterations, (uint32_t)meta_.kdf_parallelism, kek)) {
+        if (err)
+            *err = "The master password is incorrect.";
+        return false;
+    }
+    std::string aad = meta_.vault_id + "|vault_meta|1|wrapped_dek";
+    std::vector<uint8_t> pt;
+    bool ok = aeadDecrypt(kek, meta_.wrapped_dek.data() + 1, aad, meta_.wrapped_dek.data() + 25,
+                          meta_.wrapped_dek.size() - 25, pt);
+    sodium_memzero(kek, 32);
+    if (!ok || pt.size() != 32) {
+        if (err)
+            *err = "The master password is incorrect.";
+        return false;
+    }
+    const bool installed = installKeychain(pt.data(), err);
     sodium_memzero(pt.data(), pt.size());
+    return installed;
+}
+
+bool Vault::rememberKeychain(std::string* err) {
+    if (!requireUnlocked(unlocked_, err))
+        return false;
+    return installKeychain(dek_.data(), err);
+}
+
+bool Vault::forgetKeychain(std::string* err) {
+    if (!db) {
+        if (err)
+            *err = "Vault is not open.";
+        return false;
+    }
+    credDelete("RustyTerm:vault:" + meta_.vault_id);
+    if (!exec(("UPDATE vault_meta SET keychain_wrapped_dek = NULL, keychain_enabled = 0, updated_at = " +
+               std::to_string(nowMillis()) + " WHERE id = 1;")
+                  .c_str())) {
+        if (err)
+            *err = lastError;
+        return false;
+    }
+    meta_.keychain_enabled = false;
+    meta_.has_keychain = false;
+    meta_.keychain_wrapped_dek.clear();
     return true;
 }
 
@@ -769,17 +797,8 @@ bool Vault::disableKeychain(const std::string& masterPassword, std::string* err)
             *err = "The master password is incorrect.";
         return false;
     }
-    credDelete("RustyTerm:vault:" + meta_.vault_id);
-    if (!exec("UPDATE vault_meta SET keychain_wrapped_dek = NULL, keychain_enabled = 0 WHERE id = 1;")) {
-        if (err)
-            *err = lastError;
-        return false;
-    }
-    meta_.keychain_enabled = false;
-    meta_.has_keychain = false;
-    meta_.keychain_wrapped_dek.clear();
     sodium_memzero(pt.data(), pt.size());
-    return true;
+    return forgetKeychain(err);
 }
 
 bool Vault::unlockWithKeychain(std::string* err) {

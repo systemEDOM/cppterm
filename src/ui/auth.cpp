@@ -181,11 +181,13 @@ void paintAuth(App& app, Ui& ui, const Palette& t, float w, float h) {
         std::string switchLabel = "Remember this device";
 #ifdef _WIN32
         std::string switchHelp =
-            app.live ? "Unlock with your Windows account on this PC. You can turn it off later in Settings."
+            app.live ? "Unlock automatically on this PC without typing your master password. Uses Windows Credential "
+                       "Manager; turn it off later in Settings."
                      : "Optional - stores a key in Windows Credential Manager on this PC when enabled.";
 #else
         std::string switchHelp =
-            app.live ? "Unlock with this device's saved key on this computer. You can turn it off later in Settings."
+            app.live ? "Unlock automatically on this device without typing your master password. Uses a protected "
+                       "per-user file; turn it off later in Settings."
                      : "Optional - stores a key in a protected per-user file on this computer when enabled.";
 #endif
         const float gap = 15.0f;
@@ -303,7 +305,9 @@ void paintAuth(App& app, Ui& ui, const Palette& t, float w, float h) {
     const float gap = 16.0f;
     float tileH = 46.0f;
     std::string desc =
-        "Enter your master password to open your workspace. Your hosts, keys and sessions stay on this device.";
+        app.live && app.canUnlockWithDevice()
+            ? "This device is remembered. Unlock with your saved device key, or enter your master password."
+            : "Enter your master password to open your workspace. Your hosts, keys and sessions stay on this device.";
     float descH = wrapH(g, desc, ts::BODY, contentW);
     float titleBlockH = ts::TITLE_LG.lh + 6.0f + descH;
     float errH = hasError ? widgets::noteHeight(g, contentW, "", l.error, t) : 0.0f;
@@ -364,13 +368,8 @@ void paintAuth(App& app, Ui& ui, const Palette& t, float w, float h) {
         y += btnH + gap;
     }
     if (deviceH > 0) {
-#ifdef _WIN32
-        widgets::btn(ui, "locked-unlock-device", Rect(cx, y, contentW, 36.0f), "Unlock with Windows",
+        widgets::btn(ui, "locked-unlock-device", Rect(cx, y, contentW, 36.0f), "Unlock with this device",
                      BtnKind::Secondary, t, false, true);
-#else
-        widgets::btn(ui, "locked-unlock-device", Rect(cx, y, contentW, 36.0f), "Unlock with device", BtnKind::Secondary,
-                     t, false, true);
-#endif
         y += 36.0f + gap;
     }
     if (!app.live) {

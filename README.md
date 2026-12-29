@@ -284,7 +284,7 @@ demo service names, file names, paths).
 ```
 
 - `tests/core_test.cpp` (153 checks, ALL PASSED): vault create/unlock/wrong password/AAD
-  tamper, master-password change, keychain unlock + explicit-lock removal, settings roundtrip,
+  tamper, master-password change, remembered-device unlock + remember/forget toggle, settings roundtrip,
   Qt JSON/base64 helpers, auto-updater (versions, release selection, Ed25519/SHA-256
   verification, state/throttle, staging, apply/rollback/confirm, retry seams), VT emulation and
   OpenSSH Ed25519 key generation (`ssh-keygen` independently validated the generated key format).
@@ -387,7 +387,9 @@ incremental 227.6–256.4 s; Blood release cold 38.6 s / incremental 7.5–7.9 s
 - OSC 52 clipboard writes and OSC 8 hyperlinks from remote output are ignored.
 - Device unlock: Windows Credential Manager on Windows (target `RustyTerm:vault:<id>` kept for
   compatibility with vaults created by the original Rust app); POSIX builds store the wrapped key
-  in a `0600` file under a `0700` directory inside the user's data directory.
+  in a `0600` file under a `0700` directory inside the user's data directory. A remembered device
+  auto-unlocks at startup and survives manual/auto lock; Settings -> Security toggles Remember this
+  device, and Auto-lock offers 10 min, 30 min or Always (never auto-lock while idle).
 - Migration copies the encrypted vault and workspace files from the pre-rename `RustyTerm` data
   directory once, without overwriting anything already in `CppTerm`.
 - Auto-updates: HTTPS-only GitHub Releases via the hardened system `curl` transport, Ed25519

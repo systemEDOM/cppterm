@@ -150,7 +150,7 @@ int main() {
         CHECK(v.open(dbPath, &err));
         CHECK(!v.unlock("correct horse battery", &err));
         CHECK(v.unlock("new master password", &err));
-        // keychain enable / unlock / explicit lock clears it
+        // keychain: remembered device survives auto/manual lock; forget/remember toggle works.
         CHECK(v.enableKeychain("new master password", &err));
         v.autoLock();
         CHECK(!v.isUnlocked());
@@ -158,10 +158,23 @@ int main() {
         CHECK(v.isUnlocked());
         v.explicitLock();
         CHECK(!v.isUnlocked());
+        CHECK(v.meta().keychain_enabled);
+        CHECK(v.unlockWithKeychain(&err));
+        CHECK(v.forgetKeychain(&err));
         CHECK(!v.meta().keychain_enabled);
+        v.autoLock();
+        CHECK(!v.unlockWithKeychain(&err));
+        CHECK(v.unlock("new master password", &err));
+        CHECK(v.rememberKeychain(&err));
+        CHECK(v.meta().keychain_enabled);
+        v.autoLock();
+        CHECK(v.unlockWithKeychain(&err));
         v.close();
         CHECK(v.open(dbPath, &err));
-        CHECK(v.meta().keychain_enabled == false);
+        CHECK(v.meta().keychain_enabled);
+        CHECK(v.forgetKeychain(&err));
+        CHECK(!v.meta().keychain_enabled);
+        v.close();
     }
 
     // ---------- Generated Ed25519 OpenSSH key ----------

@@ -43,10 +43,10 @@ UI (`src/ui`), application layer (`src/app`), models (`src/models`), persistence
 |---|---|---|
 | SQLite schema v1, WAL/FK/secure_delete, same file location | **Yes** | `%LOCALAPPDATA%\CppTerm\vault.db` on Windows (or `CPPTERM_DATA_DIR`). POSIX defaults: `$XDG_DATA_HOME/CppTerm` or `~/.local/share/CppTerm` (Linux), `~/Library/Application Support/CppTerm` (macOS). On first launch, if CppTerm has no vault yet and the pre-rename `RustyTerm` directory has one, `vault.db` (+ WAL/SHM), `workspace.json` and `updater-state.json` are copied once into `CppTerm`. `user_version` guard rejects newer schemas. |
 | Argon2id + XChaCha20-Poly1305, sealed-blob format, AAD binding | **Yes** | Same parameters and AAD; wrong password / tampered AAD fails cleanly (unit tested). |
-| OS credential-store unlock | **Yes / Partial** | Windows: Windows Credential Manager (target `RustyTerm:vault:<id>`, kept for compatibility with vaults created by the original Rust app), enable on onboarding, unlock button, explicit lock removes it. Linux/macOS: wrapped key stored in a per-user `0600` file under the data directory; native Keychain/Secret Service integration is not wired. No Settings toggle to enable/disable later. |
+| OS credential-store unlock | **Yes / Partial** | Windows: Windows Credential Manager (target `RustyTerm:vault:<id>`, kept for compatibility with vaults created by the original Rust app); Linux/macOS: wrapped key in a per-user `0600` file under the data directory (native Keychain/Secret Service integration is not wired). Enabled on onboarding or Settings -> Security (Remember this device); auto-unlocks at startup, survives manual/auto lock, and Settings can forget the device. |
 | Master password change | **Partial** | `Vault::changeMasterPassword` implemented and tested; not yet exposed in the live Settings overlay. |
-| Auto-lock timer | **Partial** | Preference is stored and lock-disconnects behavior is honored on explicit lock; idle timer/heartbeat is not enforced in the GUI. |
-| Settings persistence (`app.settings.v1`) | **Yes** | Theme, font size, scrollback, auto-lock preference and booleans round-trip through the vault. Live Settings draws Appearance, Terminal, Security, Updates and About; master-password change and the Windows-unlock toggle are not exposed there yet. |
+| Auto-lock timer | **Yes** | Live mode locks after 10 or 30 minutes of inactivity; `Always` disables idle auto-lock until manual lock/quit. Demo stores the preference only. |
+| Settings persistence (`app.settings.v1`) | **Yes** | Theme, font size, scrollback, auto-lock (10/30/Always) and booleans round-trip through the vault. Live Settings draws Appearance, Terminal, Security (including Remember this device), Updates and About; master-password change is not exposed there yet. |
 | Workspace restore (`workspace.json`) | **Yes** | Tabs restore disconnected; active/secondary/split indices preserved; never auto-connects. |
 | Export v1 (encrypted + plaintext) | **Yes** | Real envelope; Qt GUI uses the native save dialog (default `Documents\CppTerm\<name>.rustyterm`), headless tests write `Documents\CppTerm\<name>.rustyterm`; `.rustyterm` extension and `rustyterm-export` envelope format id are kept for interoperability with RustyTerm exports; verified by decrypting in the E2E test. |
 | Import wizard (preview / conflicts / apply) | **Partial** | Full interactive demo wizard; in live mode the wizard is shown but external-file import is not wired (the confirm path reports this instead of applying demo records). |
@@ -109,10 +109,11 @@ master password `change-me-12345`):
 7. Port-forwarding rule with the local listener actually running.
 8. Encrypted export: envelope parses, Argon2id + XChaCha20-Poly1305 decrypt with the export
    password, payload contains the host and its password.
-9. Explicit lock clears the DEK; wrong path rejected; unlock restores workspace with the tab
-   disconnected; reconnect succeeds against the saved known host without another TOFU prompt.
+9. Explicit lock clears the DEK (keeping a remembered device); wrong path rejected; unlock restores
+   workspace with the tab disconnected; reconnect succeeds against the saved known host without
+   another TOFU prompt; idle auto-lock fires after the configured timeout (Always never locks).
 
 Core unit checks (`tests/core_test.cpp`) cover vault create/unlock/wrong password/AAD tamper,
-master-password change, keychain unlock + explicit-lock removal, settings roundtrip, Qt JSON/base64,
+master-password change, remembered-device unlock/remember/forget, settings roundtrip, Qt JSON/base64,
 auto-updater (release checks, Ed25519/SHA-256 verification, state, staging/apply/rollback),
 VT emulation and OpenSSH key generation. `ssh-keygen` independently validated the generated key.

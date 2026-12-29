@@ -49,11 +49,14 @@ public:
     bool unlock(const std::string& masterPassword, std::string* err = nullptr);
     bool isOpen() const { return db != nullptr; }
     bool isUnlocked() const { return unlocked_; }
-    void autoLock();      // zeroizes DEK, keeps keychain credential
-    void explicitLock();  // zeroizes DEK + removes keychain credential + clears keychain columns
+    void autoLock();      // zeroizes DEK, keeps remembered-device credential
+    void explicitLock();  // zeroizes DEK, keeps remembered-device credential (use forgetKeychain to remove it)
     bool changeMasterPassword(const std::string& currentPw, const std::string& newPw, std::string* err = nullptr);
     bool enableKeychain(const std::string& masterPassword, std::string* err = nullptr);
     bool disableKeychain(const std::string& masterPassword, std::string* err = nullptr);
+    bool
+    rememberKeychain(std::string* err = nullptr);  // while unlocked: remember this device without re-entering password
+    bool forgetKeychain(std::string* err = nullptr);  // forget/remove the stored device credential
     bool unlockWithKeychain(std::string* err = nullptr);
     const VaultMeta& meta() const { return meta_; }
     const std::string& path() const { return path_; }
@@ -106,6 +109,7 @@ private:
     bool loadMeta(std::string* err);
     bool readMetaRow();
     std::string readScalarText(const char* sql);
+    bool installKeychain(const uint8_t dek[32], std::string* err);
 };
 
 // Workspace layout file (read/write helpers; workspace JSON path is AppPaths::workspaceFile).

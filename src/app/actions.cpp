@@ -16,11 +16,13 @@ void clipWrite(const std::string& utf8) {
 }  // namespace
 
 bool App::onWheel(float delta) {
+    touchActivity();
     (void)delta;
     return false;
 }
 
 bool App::onText(const std::string& utf8) {
+    touchActivity();
     if (mode != AppMode::Unlocked || overlay != Overlay::None)
         return false;
     if (live)
@@ -33,6 +35,7 @@ bool App::onText(const std::string& utf8) {
 }
 
 bool App::onKey(int key, bool ctrl, bool shift, bool alt) {
+    touchActivity();
     if (live) {
         if (liveOnKey(key, ctrl, shift, alt))
             return true;
@@ -278,6 +281,7 @@ void App::updateSftpDragTarget() {
 }
 
 void App::onMouseDown(float x, float y, const std::string& hitId, bool doubleClick) {
+    touchActivity();
     // A fresh press always starts clean, so a missed release (Alt+Tab, focus loss) can never stick.
     sftp.drag.reset();
     shellDrag = ShellDrag::None;
@@ -328,6 +332,7 @@ void App::onMouseDown(float x, float y, const std::string& hitId, bool doubleCli
 }
 
 void App::onMouseMove(float x, float y) {
+    touchActivity();
     if (shellDrag == ShellDrag::Sidebar) {
         sidebarWidth = clampSidebarWidth(dragStartWidth + (x - dragStartX), viewportW);
         return;
@@ -356,6 +361,7 @@ void App::onMouseMove(float x, float y) {
 }
 
 bool App::onMouseUp(float x, float y) {
+    touchActivity();
     if (shellDrag != ShellDrag::None) {
         shellDrag = ShellDrag::None;  // finishing a resize is never a click
         return true;

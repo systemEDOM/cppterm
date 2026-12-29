@@ -192,8 +192,9 @@ void jsonToSettings(const QJsonObject& j, SettingsState& s) {
     s.termPx = (float)std::clamp(px, 10.0, 28.0);
     int64_t sb = json::intOr(j, "scrollback_lines", 10000);
     s.scrollback = (int)std::clamp<int64_t>(sb, 1000, 100000);
-    int64_t al = json::intOr(j, "auto_lock_minutes", 15);
-    s.autoLockMin = (int)std::clamp<int64_t>(al, 0, 240);
+    // Options: 10, 30 or 0 = Always (never auto-lock). Map legacy 5/15/60 values.
+    int64_t al = json::intOr(j, "auto_lock_minutes", 10);
+    s.autoLockMin = al <= 0 ? 0 : (al <= 15 ? 10 : 30);
     s.lockDisconnects = json::boolOr(j, "lock_disconnects_sessions", s.lockDisconnects);
     s.confirmSnippetRun = json::boolOr(j, "confirm_snippet_run", s.confirmSnippetRun);
     s.startSftpAtHome = json::boolOr(j, "start_sftp_at_home", s.startSftpAtHome);
@@ -582,6 +583,7 @@ void LiveBackend::afterEnterUnlocked(App& app) {
     app.view = MainView::Terminal;
     app.sidebarCollapsed = false;
     app.filesDock = false;
+    app.lastActivityAt = app.now;
     restoreWorkspace(app);
     editorWorkspaceSnapshot = json::dumpString(workspaceToJson(app));
     if (updaterEnabled) {
@@ -598,8 +600,9 @@ void LiveBackend::enterLocked(App& app, bool explicitLock, const std::string& er
         vault.explicitLock();
     else
         vault.autoLock();
-    keychainAvailable = !explicitLock && vault.meta().keychain_enabled;
+    keychainAvailable = vault.meta().keychain_enabled;
     app.mode = AppMode::Locked;
+    app.lastActivityAt = 0.0;
     app.overlay = Overlay::None;
     app.locked = LockedState{};
     app.locked.error = error;
@@ -632,6 +635,17 @@ void LiveBackend::enterLocked(App& app, bool explicitLock, const std::string& er
 }
 
 bool LiveBackend::tick(App& app) {
+    // Idle auto-lock: 10/30 minutes; 0 = Always (never auto-lock while the app is open).
+    if (app.mode == AppMode::Unlocked && app.settings.autoLockMin > 0) {
+        if (app.lastActivityAt <= 0.0)
+            app.lastActivityAt = app.now;
+        const double idleLimit = app.settings.autoLockMin * 60.0;
+        if (app.now - app.lastActivityAt >= idleLimit) {
+            enterLocked(app, false, "");
+            app.addToast(ToastKind::Info, "Vault locked after inactivity");
+            return true;
+        }
+    }
     bool changed = drainUI(app);
     // If a TOFU prompt disappeared without going through hostkey:cancel (Esc/scrim), fail the pending tab cleanly.
     if (pendingPromptTabId >= 0 && app.overlay != Overlay::HostKey) {
@@ -787,6 +801,7 @@ bool LiveBackend::ensureSftp(App& app, std::string* errOut) {
 void App::liveBoot() {
     live = true;
     now = 0.0;
+    lastActivityAt = 0.0;
     backend = std::make_unique<LiveBackend>();
     backend->paths = cppterm::AppPaths::discover();
     overlay = Overlay::None;
@@ -837,6 +852,13 @@ void App::liveBoot() {
     mode = AppMode::Locked;
     locked = LockedState{};
     backend->keychainAvailable = backend->vault.meta().keychain_enabled;
+    if (backend->keychainAvailable) {
+        std::string unlockErr;
+        if (backend->vault.unlockWithKeychain(&unlockErr)) {
+            locked = LockedState{};
+            backend->afterEnterUnlocked(*this);
+        }
+    }
 }
 
 void App::liveTick() {
@@ -866,6 +888,29 @@ void App::liveUnlockWithDevice() {
     locked = LockedState{};
     backend->afterEnterUnlocked(*this);
     addToast(ToastKind::Success, "Vault unlocked");
+}
+
+void App::setRememberDevice(bool enabled) {
+    if (!live || !backend || mode != AppMode::Unlocked)
+        return;
+    if (enabled == backend->keychainAvailable)
+        return;
+    std::string err;
+    if (enabled) {
+        if (!backend->vault.rememberKeychain(&err)) {
+            addToast(ToastKind::Danger, "Couldn't remember this device: " + err);
+            return;
+        }
+        backend->keychainAvailable = true;
+        addToast(ToastKind::Success, "This device will unlock without your master password");
+    } else {
+        if (!backend->vault.forgetKeychain(&err)) {
+            addToast(ToastKind::Danger, "Couldn't forget this device: " + err);
+            return;
+        }
+        backend->keychainAvailable = false;
+        addToast(ToastKind::Info, "This device is no longer remembered");
+    }
 }
 
 void App::liveCreateVault() {

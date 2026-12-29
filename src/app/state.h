@@ -54,7 +54,7 @@ struct SettingsState {
     ThemePref theme = ThemePref::Dark;
     float termPx = 13.0f;
     int scrollback = 10000;
-    int autoLockMin = 15;
+    int autoLockMin = 10;
     bool lockDisconnects = true;
     bool reduceMotion = false;
     bool confirmSnippetRun = true;

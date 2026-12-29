@@ -462,6 +462,34 @@ int main(int argc, char** argv) {
         CHECK(h.app.data.hosts.size() == 1 && h.app.data.keys.size() == 1 && h.app.data.snippets.size() == 1 &&
               h.app.data.forwards.size() == 1);
         CHECK(cppterm::json::strOr(h.app.backend->vault.loadSettingsJson(), "theme") == "light");
+
+        // 11b. Settings -> Remember this device toggles the stored device key without the password.
+        CHECK(!h.app.canUnlockWithDevice());
+        h.app.openSettings();
+        h.frame();
+        CHECK(h.app.overlay == Overlay::Settings);
+        h.app.dispatch("settings-remember-device");
+        CHECK(h.app.canUnlockWithDevice());
+        CHECK(h.app.backend->vault.meta().keychain_enabled);
+        h.app.dispatch("settings-remember-device");
+        CHECK(!h.app.canUnlockWithDevice());
+        CHECK(!h.app.backend->vault.meta().keychain_enabled);
+        h.app.closeOverlay();
+        h.frame();
+
+        // 12. Idle auto-lock: Always never locks; 30 min locks only after inactivity.
+        h.app.settings.autoLockMin = 0;
+        h.app.lastActivityAt = h.app.now;
+        h.app.tick(h.app.now + 24.0 * 3600.0);
+        CHECK_MSG(h.app.mode == AppMode::Unlocked, "Always must not auto-lock");
+        h.app.settings.autoLockMin = 30;
+        h.app.lastActivityAt = h.app.now;
+        h.app.tick(h.app.now + 29.0 * 60.0);
+        CHECK_MSG(h.app.mode == AppMode::Unlocked, "must not auto-lock before the idle timeout");
+        h.app.tick(h.app.now + 2.0 * 60.0);
+        CHECK_MSG(h.app.mode == AppMode::Locked, "expected auto-lock after 30 minutes idle");
+        CHECK(!h.app.backend->vault.isUnlocked());
+
         // Cleanup: explicit lock (no keychain) and close.
         h.app.dispatch("lock-vault");
         h.frame();
