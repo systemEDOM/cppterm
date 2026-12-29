@@ -18,6 +18,18 @@ pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(LIBSSH2 REQUIRED IMPORTED_TARGET libssh2)
 
+set(CPPTERM_PERSISTENCE_SOURCES
+  src/persistence/vault.cpp
+  src/persistence/vault_read.cpp
+  src/persistence/vault_hosts.cpp
+  src/persistence/vault_keys.cpp
+  src/persistence/vault_content.cpp
+  src/persistence/vault_workspace.cpp
+  src/persistence/vault_sql.cpp
+  src/persistence/vault_crypto.cpp
+  src/persistence/credential_store.cpp
+)
+
 set(CPPTERM_SOURCES
   src/app/app.cpp
   src/models/model.cpp
@@ -30,9 +42,7 @@ set(CPPTERM_SOURCES
   src/core/json.cpp
   src/core/text_util.cpp
   src/core/updater.cpp
-  src/persistence/vault.cpp
-  src/persistence/vault_crypto.cpp
-  src/persistence/credential_store.cpp
+  ${CPPTERM_PERSISTENCE_SOURCES}
   src/core/vt.cpp
   src/core/ssh.cpp
   src/platform/qt/gfx_qt.cpp
@@ -142,9 +152,7 @@ if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core_test.c
     tests/core_test.cpp
     src/models/model.cpp
     src/models/demo_seed.cpp
-    src/persistence/vault.cpp
-    src/persistence/vault_crypto.cpp
-    src/persistence/credential_store.cpp
+    ${CPPTERM_PERSISTENCE_SOURCES}
     src/core/vt.cpp
     src/core/ssh.cpp
     src/core/json.cpp

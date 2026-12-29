@@ -201,7 +201,7 @@ live Settings yet, generated keys are unencrypted, and live transfer progress is
 | Qt platform layer | `src/platform/qt/platform_qt.cpp` | Clipboard, paths, system theme, native file dialogs, URL opening, Windows title-bar colouring (DWM). |
 | Application | `src/app/*` | `App` state/controller, actions, live vault/SSH/SFTP wiring, state types (`app.*`, `live.*`, `actions.cpp`, `state.h`). |
 | Models | `src/models/*` | One header per entity (`host.h`, `group.h`, `ssh_key.h`, `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` + `demo_seed.cpp`, `demo_terminal.*`; `model.h` is an umbrella include. No SQL/UI. |
-| Persistence | `src/persistence/*` | `vault.{h,cpp}` SQLite schema/SQL/CRUD facade, `vault_crypto.{h,cpp}` (Argon2id, XChaCha20-Poly1305, Ed25519, fingerprints), `credential_store.{h,cpp}` (OS credential store), `win_utf8.h`. |
+| Persistence | `src/persistence/*` | Plain SQL split by aggregate: `vault.{h,cpp}` lifecycle/schema/sealing, `vault_read.cpp`, `vault_hosts.cpp`, `vault_keys.cpp`, `vault_content.cpp`, `vault_workspace.cpp`, `vault_sql.{h,cpp}` (private Stmt/helpers); plus `vault_crypto.*`, `credential_store.*`, `win_utf8.h`. |
 | Core engine | `src/core/*` | libssh2 SSH/SFTP (`ssh`), VT emulator (`vt`), Qt JSON/UTF-8 helpers (`json`), signed auto-updater (`updater`), POSIX/WinSock compatibility (`net_compat.h`). |
 | UI | `src/ui/*` | Immediate-mode widgets (`ui.*`, `icons.*`) and every screen/overlay (`auth`, `shell`, `terminal_view`, `sftp`, `palette`, etc.). |
 | Platform | `src/platform/*` | Design tokens (`theme.h`), `Gfx` drawing interface (`gfx.h`), platform abstraction (`platform.h`); Qt 6 implementation in `src/platform/qt/`. |
@@ -407,9 +407,12 @@ CMakeLists.txt           cross-platform Qt 6 target `cppterm`, core_test, live_f
 src/models/              entity headers (host.h, group.h, ssh_key.h, known_host.h, snippet.h,
                          port_forward.h, file_entry.h), demo_data.h + demo_seed.cpp, model.cpp
                          helpers, demo_terminal.h/.cpp, umbrella model.h; no SQL or UI
-src/persistence/             vault.h/.cpp (Vault facade + SQLite schema/SQL/CRUD), vault_crypto.h/.cpp
-                         (Argon2id/XChaCha20/Ed25519/fingerprints), credential_store.h/.cpp
-                         (Windows Credential Manager / POSIX 0600 file), win_utf8.h
+src/persistence/         vault.h/.cpp (lifecycle/schema/sealing), vault_read.cpp (loadAll),
+                         vault_hosts.cpp (groups/hosts), vault_keys.cpp (SSH keys/known hosts),
+                         vault_content.cpp (snippets/forwards/settings), vault_workspace.cpp
+                         (AppPaths/workspace files), vault_sql.h/.cpp (private Stmt+helpers),
+                         vault_crypto.h/.cpp (Argon2id/XChaCha20/Ed25519/fingerprints),
+                         credential_store.h/.cpp (credential store), win_utf8.h
 src/core/                engines: ssh.* (libssh2 transport, PTY shell I/O thread, SFTP, LocalForwarder),
                          vt.* (VT emulator), json.* (UTF-8 helpers over Qt QJsonDocument/QByteArray),
                          updater.* (GitHub Releases check, Ed25519/SHA-256 verification,

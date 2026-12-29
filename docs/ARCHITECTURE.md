@@ -11,10 +11,13 @@ src/
               `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` +
               `demo_seed.cpp` for demo fixtures, `demo_terminal.*` for terminal/session state,
               and `model.h` as an umbrella include. No SQL, no Qt UI.
-  persistence/ Persistence: `vault.{h,cpp}` (Vault facade + SQLite schema/SQL/CRUD),
-              `vault_crypto.{h,cpp}` (Argon2id, XChaCha20-Poly1305, Ed25519, fingerprints),
-              `credential_store.{h,cpp}` (Windows Credential Manager / POSIX 0600 file),
-              `win_utf8.h` (Win32 UTF-8 <-> UTF-16 conversion).
+  persistence/ Persistence (plain SQL, no ORM):
+              `vault.{h,cpp}` (lifecycle, schema, password/lock/keychain, sealing),
+              `vault_read.cpp` (`loadAll`), `vault_hosts.cpp` (groups/hosts),
+              `vault_keys.cpp` (SSH keys/known hosts), `vault_content.cpp`
+              (snippets/forwards/settings), `vault_workspace.cpp` (AppPaths/workspace files),
+              `vault_sql.{h,cpp}` (private `Stmt` RAII + shared helpers),
+              `vault_crypto.{h,cpp}`, `credential_store.{h,cpp}`, `win_utf8.h`.
   core/       UI-agnostic engines and helpers: SSH/SFTP (libssh2), VT emulator, signed updater,
               JSON helpers, shared ASCII/text helpers, WinSock/POSIX socket shim.
   app/        Application layer: `App` state/controller, UI actions, live vault/SSH/SFTP wiring,
@@ -34,7 +37,7 @@ tools live in `scripts/` and `tools/`. Assets, snapshots and docs are top-level 
 |---|---|---|
 | Entities / DTOs | `src/models/{host,group,ssh_key,known_host,snippet,port_forward,file_entry}.h` | Plain structs; `model.h` is an umbrella include for compatibility. No annotations, no SQL. |
 | Demo/session models | `src/models/demo_data.h`, `demo_seed.cpp`, `demo_terminal.h` | `DemoData` + `DemoData::seed()` fixtures separated; `SessionProfile`, `Tab`, `Run` terminal state. |
-| Persistence facade | `src/persistence/vault.{h,cpp}` | `Vault` owns plain SQLite SQL/CRUD (`loadAll`, `saveHost`, ...) and sealed-field helpers. Crypto lives in `vault_crypto.*`; OS credentials in `credential_store.*`. |
+| Persistence facade | `src/persistence/vault.{h,cpp}` | `Vault` owns plain SQLite SQL/CRUD (`loadAll`, `saveHost`, ...), split by aggregate across `vault_{read,hosts,keys,content}.cpp`; sealed-field lifecycle stays in `vault.cpp`. Crypto lives in `vault_crypto.*`; OS credentials in `credential_store.*`. |
 | Services / use cases | `src/app/app.*`, `live.*`, `actions.cpp`, `state.h` | Application state machine, vault/SSH/SFTP orchestration, settings, updates. |
 | Technical services | `src/core/*` | `ssh.*` transport/SFTP/forwarding, `vt.*` terminal emulator, `updater.*` release/update state machine, `json.*` Qt JSON helpers, `net_compat.h` socket shim. |
 | Views / controllers | `src/ui/*` | Immediate-mode rendering and input handling; files are grouped by screen/overlay. |
@@ -60,7 +63,7 @@ Qt-specific behavior. `platform/qt/main_qt.cpp` wires everything together.
 
 - New entity/field: add/extend the matching header in `src/models/` (+ mapping in `src/persistence/vault.cpp` if persisted); `model.h` only needs updating for a new entity header.
 - Demo fixture data: `src/models/demo_seed.cpp`; shared model helpers: `src/models/model.cpp`.
-- New SQL/table/migration or encrypted field: `src/persistence/vault.{h,cpp}`.
+- New SQL/table/migration or encrypted field: `src/persistence/vault.cpp` (schema/lifecycle) plus the matching `vault_{read,hosts,keys,content}.cpp`; shared SQL helpers live in `vault_sql.{h,cpp}`.
 - New crypto primitive: `src/persistence/vault_crypto.{h,cpp}`; OS credential storage: `src/persistence/credential_store.{h,cpp}`.
 - New SSH/SFTP/VT/updater behavior: `src/core/*`.
 - New use case/action/state transition: `src/app/*`.
