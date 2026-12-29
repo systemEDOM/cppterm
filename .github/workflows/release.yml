@@ -603,6 +603,7 @@ jobs:
           # Only the Windows updater payload (.bin) is consumed by the in-app updater;
           # all Linux and macOS assets (and the Windows single-file bundle) are
           # manual downloads.
+          NOTES="$(cat <<EOF
           **Unsigned builds.** These binaries are not code-signed for distribution: Windows builds have no Authenticode signature, and the macOS build carries only an ad-hoc signature (no Developer ID, no notarization). Windows SmartScreen and macOS Gatekeeper may warn.
 
           Verify downloads against \`SHA256SUMS.txt\` and its detached Ed25519 signature \`SHA256SUMS.txt.sig\` (64 raw signature bytes over the exact SHA256SUMS.txt bytes).
