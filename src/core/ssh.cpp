@@ -591,9 +591,14 @@ bool SshSession::sftpStat(const std::string& path, bool& exists, uint64_t& size,
     return true;
 }
 bool SshSession::sftpDownload(const std::string& remotePath, const std::string& localPath,
-                              const std::function<void(uint64_t, uint64_t)>& progress, std::string& err) {
+                              const std::function<void(uint64_t, uint64_t)>& progress, std::string& err,
+                              const std::atomic<bool>* cancel) {
     if (!sftp_) {
         err = "SFTP is not connected.";
+        return false;
+    }
+    if (cancel && cancel->load()) {
+        err = "Cancelled";
         return false;
     }
     bool exists = false;
@@ -625,8 +630,18 @@ bool SshSession::sftpDownload(const std::string& remotePath, const std::string& 
     uint64_t done = 0;
     bool ok = true;
     while (true) {
+        if (cancel && cancel->load()) {
+            err = "Cancelled";
+            ok = false;
+            break;
+        }
         ssize_t n = libssh2_sftp_read(h, buf.data(), buf.size());
         if (n > 0) {
+            if (cancel && cancel->load()) {
+                err = "Cancelled";
+                ok = false;
+                break;
+            }
             out.write(buf.data(), n);
             if (!out) {
                 err = "Could not write local file";
@@ -644,14 +659,23 @@ bool SshSession::sftpDownload(const std::string& remotePath, const std::string& 
         ok = false;
         break;
     }
+    if (ok && cancel && cancel->load()) {
+        err = "Cancelled";
+        ok = false;
+    }
     out.close();
     libssh2_sftp_close_handle(h);
     return ok;
 }
 bool SshSession::sftpUpload(const std::string& localPath, const std::string& remotePath,
-                            const std::function<void(uint64_t, uint64_t)>& progress, std::string& err) {
+                            const std::function<void(uint64_t, uint64_t)>& progress, std::string& err,
+                            const std::atomic<bool>* cancel) {
     if (!sftp_) {
         err = "SFTP is not connected.";
+        return false;
+    }
+    if (cancel && cancel->load()) {
+        err = "Cancelled";
         return false;
     }
     std::ifstream in(localPath, std::ios::binary);
@@ -673,12 +697,22 @@ bool SshSession::sftpUpload(const std::string& localPath, const std::string& rem
     uint64_t done = 0;
     bool ok = true;
     while (in) {
+        if (cancel && cancel->load()) {
+            err = "Cancelled";
+            ok = false;
+            break;
+        }
         in.read(buf.data(), (std::streamsize)buf.size());
         std::streamsize got = in.gcount();
         if (got <= 0)
             break;
         size_t off = 0;
         while (off < (size_t)got) {
+            if (cancel && cancel->load()) {
+                err = "Cancelled";
+                ok = false;
+                break;
+            }
             ssize_t n = libssh2_sftp_write(h, buf.data() + off, (size_t)got - off);
             if (n > 0) {
                 off += (size_t)n;
@@ -695,6 +729,10 @@ bool SshSession::sftpUpload(const std::string& localPath, const std::string& rem
         done += (uint64_t)got;
         if (progress)
             progress(done, total);
+    }
+    if (ok && cancel && cancel->load()) {
+        err = "Cancelled";
+        ok = false;
     }
     libssh2_sftp_close_handle(h);
     return ok;

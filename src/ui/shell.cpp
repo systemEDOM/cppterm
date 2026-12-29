@@ -977,6 +977,34 @@ bool cmdShell(App& app, const std::string& id) {
         }
         return true;
     }
+    // Explicit layouts shared by the Split menu and the SFTP/Files pane headers. They live in
+    // cmdShell so demo and live use the same path; live SFTP follows (view == Sftp || filesDock).
+    if (id == "layout:terminal" || id == "layout:split" || id == "layout:sftp") {
+        if (app.overlay == Overlay::SplitMenu)
+            app.overlay = Overlay::None;  // choosing an option closes the popover
+        if (id == "layout:terminal") {
+            // Maximize the terminal: hide Files and return to the terminal view.
+            if (!app.tabs.empty()) {
+                app.view = MainView::Terminal;
+                app.filesDock = false;
+            }
+            return true;
+        }
+        if (app.tabs.empty()) {
+            app.addToast(ToastKind::Info, "Connect to a host first");
+            return true;
+        }
+        if (id == "layout:split") {
+            // Split terminal + Files dock (narrow windows keep filesDock and fall back to full-window Files).
+            app.view = MainView::Terminal;
+            app.filesDock = true;
+        } else {
+            // Maximize SFTP: full-window Files browser.
+            app.view = MainView::Sftp;
+            app.filesDock = false;
+        }
+        return true;
+    }
     if (id == "split-action") {
         app.openSplitMenu("split-action");
         return true;

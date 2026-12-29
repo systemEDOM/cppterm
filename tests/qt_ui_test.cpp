@@ -795,6 +795,51 @@ int main(int argc, char** argv) {
         st.filesDock = false;
         canvas->repaint();
         fs::remove_all(dropRoot, dropEc);
+
+        // ---- Maximize / split terminal and SFTP layout modes ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        check(st.view == MainView::Terminal && !st.filesDock && !st.tabs.empty(),
+              "workspace starts in the terminal-only layout");
+        st.dispatch("split-action");
+        canvas->repaint();
+        check(st.overlay == Overlay::SplitMenu && hasHit(ui, "layout:terminal") && hasHit(ui, "layout:split") &&
+                  hasHit(ui, "layout:sftp"),
+              "Split menu exposes terminal, split and SFTP maximize choices");
+        QPoint menuSftp = centerOf(ui, "layout:sftp");
+        QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, menuSftp);
+        QTest::qWait(10);
+        canvas->repaint();
+        check(st.overlay == Overlay::None && st.view == MainView::Sftp && !st.filesDock,
+              "Maximize SFTP from the menu opens full-window SFTP");
+        check(hasHit(ui, "layout:split") && hasHit(ui, "layout:terminal") && st.sftpPaneAreaValid[(int)Side::Remote],
+              "full-window SFTP header offers Split and Maximize terminal");
+        QPoint headerSplit = centerOf(ui, "layout:split");
+        QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, headerSplit);
+        QTest::qWait(10);
+        canvas->repaint();
+        check(st.view == MainView::Terminal && st.filesDock && filesDockSideBySide(st, (float)LW),
+              "Split button from full SFTP docks Files beside the terminal");
+        check(hasHit(ui, "layout:sftp") && hasHit(ui, "layout:terminal"),
+              "docked Files header offers Maximize SFTP and Maximize terminal");
+        QPoint dockMaxButton = centerOf(ui, "layout:sftp");
+        QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, dockMaxButton);
+        QTest::qWait(10);
+        canvas->repaint();
+        check(st.view == MainView::Sftp && !st.filesDock && hasHit(ui, "layout:terminal"),
+              "docked maximize button expands Files to full-window SFTP");
+        QPoint maxTerm = centerOf(ui, "layout:terminal");
+        QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, maxTerm);
+        QTest::qWait(10);
+        canvas->repaint();
+        check(st.view == MainView::Terminal && !st.filesDock && hasHit(ui, "files-action"),
+              "Maximize terminal returns to the terminal-only layout");
+        st.dispatch("layout:split");
+        canvas->repaint();
+        check(st.view == MainView::Terminal && st.filesDock, "layout:split command opens the split layout");
+        st.dispatch("layout:terminal");
+        canvas->repaint();
+        check(st.view == MainView::Terminal && !st.filesDock, "layout:terminal command restores terminal only");
     } else {
         // GPU-backed canvas: verify a real GL context renders the UI and reacts to input/animation.
         check(dynamic_cast<cppterm::qt::GlCanvas*>(canvas.get()) != nullptr, "GL canvas instantiated");

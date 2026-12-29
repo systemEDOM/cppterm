@@ -1,9 +1,10 @@
 // Split menu popover (tab strip → "Split") for the C++ rewrite.
 //
 // Anchored under the Split button at the top-right of the tab strip: "Split terminal" (two panes
-// side by side, enabled once another tab is open or to stop an active split) and "Dock Files"
-// (the Files panel beside the terminal, or hidden again). Mirrors `split_menu_overlay` in the
-// Rust `shell.rs` and `split_menu_terminal` / `split_menu_files` in `actions.rs`.
+// side by side, enabled once another tab is open or to stop an active split) followed by the three
+// explicit layouts — "Maximize terminal", "Split terminal & Files" (Files docked beside the
+// terminal) and "Maximize SFTP" (full-window Files browser). The layouts are mutually exclusive, so
+// the checked row shows the current one; picking any option closes the popover.
 #include "app/app.h"
 #include <algorithm>
 #include <string>
@@ -39,7 +40,14 @@ std::vector<MenuItem> buildItems(const App& app, Gfx& g, float w) {
     const float itemW = PANEL_W - PANEL_PAD * 2.0f;
     const float colW = itemW - ITEM_PX * 2.0f - ITEM_ICON - ITEM_CHECK_W - ITEM_GAP_X * 2.0f;
 
-    // 1) Split terminal.
+    // Layout state: Files is visible either as the dock beside the terminal or full window.
+    const bool filesOn = app.filesDock || app.view == MainView::Sftp;
+    const bool filesEnabled = filesOn || !app.tabs.empty();
+    const bool terminalOnly = app.view == MainView::Terminal && !app.filesDock;
+    const bool splitLayout = app.view == MainView::Terminal && app.filesDock;
+    const bool sftpMax = app.view == MainView::Sftp;
+
+    // 1) Split terminal: two panes inside the terminal area (independent of the Files layout).
     const bool splitOn = app.splitTab.has_value();
     const bool splitEnabled = splitOn || app.tabs.size() > 1;
     std::string splitHelper;
@@ -50,24 +58,40 @@ std::vector<MenuItem> buildItems(const App& app, Gfx& g, float w) {
     else
         splitHelper = "Side by side with another open tab.";
 
-    // 2) Dock Files.
-    const bool filesOn = app.filesDock || app.view == MainView::Sftp;
-    const bool filesEnabled = filesOn || !app.tabs.empty();
-    std::string filesHelper;
-    if (filesOn && !app.filesDock && app.view == MainView::Sftp)
-        filesHelper = "On — Files is open. Choose to hide.";
-    else if (filesOn && app.filesDock && !filesDockSideBySide(app, w))
-        filesHelper = "On — full window while the window is narrow. Choose to hide.";
-    else if (filesOn)
-        filesHelper = "On — docked beside the terminal. Choose to hide.";
+    // 2-4) Mutually exclusive layouts: terminal only, terminal beside the Files dock, or full SFTP.
+    std::string termHelper;
+    if (terminalOnly)
+        termHelper = "On — terminal has the full window.";
     else if (!filesEnabled)
-        filesHelper = "Connect to a host first.";
+        termHelper = "Connect to a host first.";
     else
-        filesHelper = "SFTP files beside the active terminal.";
+        termHelper = "Hide Files and give the terminal the full window.";
+
+    std::string splitLayoutHelper;
+    if (splitLayout && !filesDockSideBySide(app, w))
+        splitLayoutHelper = "On — full-window Files while the window is narrow.";
+    else if (splitLayout)
+        splitLayoutHelper = "On — terminal and Files side by side.";
+    else if (!filesEnabled)
+        splitLayoutHelper = "Connect to a host first.";
+    else
+        splitLayoutHelper = "Terminal beside SFTP files in one window.";
+
+    std::string sftpHelper;
+    if (sftpMax)
+        sftpHelper = "On — SFTP fills the window.";
+    else if (!filesEnabled)
+        sftpHelper = "Connect to a host first.";
+    else
+        sftpHelper = "Full-window SFTP file browser.";
 
     std::vector<MenuItem> items;
     items.push_back(MenuItem{"split:terminal", "Split terminal", splitHelper, Icon::PanelRight, splitOn, splitEnabled});
-    items.push_back(MenuItem{"split:dock-files", "Dock Files", filesHelper, Icon::Folder, filesOn, filesEnabled});
+    items.push_back(
+        MenuItem{"layout:terminal", "Maximize terminal", termHelper, Icon::Terminal, terminalOnly, filesEnabled});
+    items.push_back(
+        MenuItem{"layout:split", "Split terminal & Files", splitLayoutHelper, Icon::Folder, splitLayout, filesEnabled});
+    items.push_back(MenuItem{"layout:sftp", "Maximize SFTP", sftpHelper, Icon::Server, sftpMax, filesEnabled});
     for (auto& it : items) {
         it.helperH = g.measureText(it.helper, ts::SMALL, colW, (unsigned)TextFlags::Wrap).height;
         it.h = ITEM_PY + ts::SMALL_MEDIUM.lh + 1.0f + it.helperH + ITEM_PY;

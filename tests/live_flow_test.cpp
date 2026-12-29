@@ -334,10 +334,17 @@ int main(int argc, char** argv) {
             h.frame();
             h.app.dispatch("sftp:upload");
             h.frame();
+            bool uploadDone = h.waitFor(
+                [&]() {
+                    for (auto& tr : h.app.sftp.transfers)
+                        if (tr.name == "hello.txt" && tr.dir == TransferDir::Upload &&
+                            tr.status == TransferStatus::Done)
+                            return true;
+                    return false;
+                },
+                10.0);
+            CHECK_MSG(uploadDone, "expected hello.txt upload transfer Done");
             bool uploaded = false;
-            size_t beforeCount = 0;
-            if (h.app.sftp.remoteEntries())
-                beforeCount = h.app.sftp.remoteEntries()->size();
             if (h.app.sftp.remoteEntries())
                 for (auto& e : *h.app.sftp.remoteEntries())
                     if (e.name == "hello.txt")
@@ -353,9 +360,30 @@ int main(int argc, char** argv) {
             h.frame();
             h.app.dispatch("sftp:download");
             h.frame();
+            bool downloadDone = h.waitFor(
+                [&]() {
+                    bool done = false;
+                    for (auto& tr : h.app.sftp.transfers)
+                        if (tr.name == "hello.txt" && tr.dir == TransferDir::Download &&
+                            tr.status == TransferStatus::Done)
+                            done = true;
+                    return done && fs::exists(fs::u8path(downDir + "/hello.txt"));
+                },
+                10.0);
+            CHECK_MSG(downloadDone, "expected hello.txt download transfer Done");
             std::ifstream dl(fs::u8path(downDir + "/hello.txt"), std::ios::binary);
             std::string got((std::istreambuf_iterator<char>(dl)), std::istreambuf_iterator<char>());
             CHECK_MSG(got == "hello sftp from cpp\n", "downloaded file content mismatch");
+            bool dlListed = false;
+            if (h.app.sftp.localEntries())
+                for (auto& e : *h.app.sftp.localEntries())
+                    if (e.name == "hello.txt")
+                        dlListed = true;
+            CHECK_MSG(dlListed, "expected hello.txt in local listing after download");
+            CHECK_MSG(!h.app.sftp.transfers.empty() && h.app.sftp.transfers.back().name == "hello.txt" &&
+                          h.app.sftp.transfers.back().dir == TransferDir::Download &&
+                          h.app.sftp.transfers.back().status == TransferStatus::Done,
+                      "expected download transfer Done");
             // External OS drop: upload a file from outside the Local pane's current directory.
             std::string dropSrc = dir + "/dropped.txt";
             {
@@ -370,19 +398,69 @@ int main(int argc, char** argv) {
             for (const auto& row : h.app.sftpRows[(int)Side::Remote])
                 if (row.folder && row.rect.contains(dropX, dropY))
                     dropY = remotePane.y + 10.0f;  // header strip: never a folder row
+            const double dropStart = monoNow();
             CHECK_MSG(h.app.updateExternalSftpDrop(dropX, dropY), "expected external drop hover over live Remote pane");
             CHECK(h.app.sftp.externalDrag.active && h.app.sftp.externalDrag.targetValid);
             CHECK_MSG(h.app.dropExternalSftpFiles(dropX, dropY, {dropSrc}),
                       "expected live external file drop accepted");
-            bool droppedListed = false;
-            if (h.app.sftp.remoteEntries())
-                for (auto& e : *h.app.sftp.remoteEntries())
-                    if (e.name == "dropped.txt")
-                        droppedListed = true;
-            CHECK_MSG(droppedListed, "expected dropped.txt uploaded to remote SFTP directory");
+            const double dropElapsed = monoNow() - dropStart;
+            CHECK_MSG(dropElapsed < 0.5, "expected external drop queueing to return without blocking");
+            bool dropQueuedActive = false;
+            for (auto& tr : h.app.sftp.transfers)
+                if (tr.name == "dropped.txt" && tr.dir == TransferDir::Upload && tr.status == TransferStatus::Active)
+                    dropQueuedActive = true;
+            CHECK_MSG(dropQueuedActive, "expected dropped.txt transfer row queued as Active immediately");
+            bool dropDone = h.waitFor(
+                [&]() {
+                    bool trDone = false;
+                    for (auto& tr : h.app.sftp.transfers)
+                        if (tr.name == "dropped.txt" && tr.dir == TransferDir::Upload &&
+                            tr.status == TransferStatus::Done)
+                            trDone = true;
+                    bool listed = false;
+                    if (h.app.sftp.remoteEntries())
+                        for (auto& e : *h.app.sftp.remoteEntries())
+                            if (e.name == "dropped.txt")
+                                listed = true;
+                    return trDone && listed;
+                },
+                10.0);
+            CHECK_MSG(dropDone, "expected dropped.txt upload Done and listed remotely");
             CHECK_MSG(!h.app.sftp.transfers.empty() && h.app.sftp.transfers.back().name == "dropped.txt" &&
                           h.app.sftp.transfers.back().status == TransferStatus::Done,
                       "expected dropped.txt transfer Done");
+            // Cancel a queued upload before completion: the row stays Cancelled and gets no completion toast.
+            h.frame();
+            CHECK(h.app.updateExternalSftpDrop(dropX, dropY));
+            CHECK_MSG(h.app.dropExternalSftpFiles(dropX, dropY, {dropSrc}), "expected second external drop accepted");
+            int cancelId = -1;
+            for (auto& tr : h.app.sftp.transfers)
+                if (tr.name == "dropped.txt" && tr.status == TransferStatus::Active)
+                    cancelId = tr.id;
+            CHECK_MSG(cancelId >= 0, "expected active transfer row to cancel");
+            if (cancelId >= 0) {
+                h.app.dispatch("sftp:cancel:" + std::to_string(cancelId));
+                bool rowCancelled = false;
+                for (auto& tr : h.app.sftp.transfers)
+                    if (tr.id == cancelId && tr.status == TransferStatus::Cancelled)
+                        rowCancelled = true;
+                CHECK_MSG(rowCancelled, "expected sftp:cancel to mark the transfer Cancelled");
+                bool flagCleared = h.waitFor(
+                    [&]() {
+                        return h.app.backend->sftpTransferCancels.find(cancelId) ==
+                               h.app.backend->sftpTransferCancels.end();
+                    },
+                    10.0);
+                CHECK_MSG(flagCleared, "expected cancel flag cleared after worker completion");
+                bool stillCancelled = false;
+                for (auto& tr : h.app.sftp.transfers)
+                    if (tr.id == cancelId && tr.status == TransferStatus::Cancelled)
+                        stillCancelled = true;
+                CHECK_MSG(stillCancelled, "expected cancelled row not overwritten by worker completion");
+                CHECK_MSG(!h.app.toasts.empty() &&
+                              h.app.toasts.back().text.find("Transfer cancelled") != std::string::npos,
+                          "expected cancelled upload to add no completion toast");
+            }
             // screenshot of live dock at 1400x900
             h.app.dispatch("files-action");
             h.frame();  // close dock

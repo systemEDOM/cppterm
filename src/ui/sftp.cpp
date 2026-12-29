@@ -196,13 +196,22 @@ void paintSftpHeader(App& app, Ui& ui, const Palette& t, Rect r) {
     g.fillRect(r, t.bg);
     g.fillRect(Rect(r.x, r.b() - 1.0f, r.w, 1.0f), t.hairline_soft);
 
-    // Right side: badge + "Back to terminal".
+    // Right side: "Split" (dock Files beside the terminal) and "Maximize terminal" (leave Files).
     float rightEdge = r.r() - 16.0f;
-    float backW = widgets::btnWidth(ui, "Back to terminal", true, true);
-    Rect backR(rightEdge - backW, r.cy() - 14.0f, backW, 28.0f);
+    float termW = widgets::btnWidth(ui, "Maximize terminal", true, true);
+    Rect termR(rightEdge - termW, r.cy() - 14.0f, termW, 28.0f);
+    float splitW = widgets::btnWidth(ui, "Split", true, true);
+    Rect splitR(termR.x - 8.0f - splitW, r.cy() - 14.0f, splitW, 28.0f);
+
+    // The connection badge sits left of the buttons and drops out when the title column would get
+    // too tight for the "SFTP" title and connection line.
+    const float colX = r.x + 16.0f + 32.0f + 10.0f;
     std::string badgeLabel = "Remote " + remoteKeyOf(app.sftp);
     float badgeW = widgets::badgeWidth(g, badgeLabel);
-    float badgeX = backR.x - 8.0f - badgeW;
+    float badgeX = splitR.x - 8.0f - badgeW;
+    const bool showBadge = badgeX - 12.0f - colX >= 180.0f;
+    if (!showBadge)
+        badgeX = splitR.x - 12.0f;
 
     // Left side: folder tile + title column.
     Rect tile(r.x + 16.0f, r.cy() - 16.0f, 32.0f, 32.0f);
@@ -210,7 +219,6 @@ void paintSftpHeader(App& app, Ui& ui, const Palette& t, Rect r) {
     g.strokeRound(tile, metrics::R_SM, t.hairline, 1.0f);
     drawIcon(g, Icon::Folder, Rect(tile.cx() - 8.5f, tile.cy() - 8.5f, 17.0f, 17.0f), t.accent_text);
 
-    float colX = tile.r() + 10.0f;
     float colW = std::max(0.0f, badgeX - 12.0f - colX);
     float colY = r.cy() - (ts::H2.lh + 1.0f + ts::SMALL.lh) * 0.5f;
     g.drawText(Rect(colX, colY, colW, ts::H2.lh), "SFTP", ts::H2, t.text, HAlign::Left, VAlign::Middle,
@@ -224,8 +232,13 @@ void paintSftpHeader(App& app, Ui& ui, const Palette& t, Rect r) {
                    HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
     }
 
-    widgets::drawBadge(g, badgeX, r.cy() - 10.0f, badgeLabel, BadgeTone::Neutral, t);
-    widgets::btn(ui, "sftp:back", backR, "Back to terminal", BtnKind::Subtle, t, true, true, Icon::Terminal, 14.0f);
+    if (showBadge)
+        widgets::drawBadge(g, badgeX, r.cy() - 10.0f, badgeLabel, BadgeTone::Neutral, t);
+    // On a narrow window the split layout falls back to full-window Files, so Split reads as active.
+    BtnKind splitKind = app.filesDock ? BtnKind::Active : BtnKind::Subtle;
+    widgets::btn(ui, "layout:split", splitR, "Split", splitKind, t, true, true, Icon::PanelRight, 14.0f);
+    widgets::btn(ui, "layout:terminal", termR, "Maximize terminal", BtnKind::Subtle, t, true, true, Icon::Terminal,
+                 14.0f);
 }
 
 void paintDockHeader(App& app, Ui& ui, const Palette& t, Rect r) {
@@ -233,14 +246,16 @@ void paintDockHeader(App& app, Ui& ui, const Palette& t, Rect r) {
     g.fillRect(r, t.bg);
     g.fillRect(Rect(r.x, r.b() - 1.0f, r.w, 1.0f), t.hairline_soft);
 
+    // Right side: maximize Files (full-window SFTP) then close the dock (terminal only).
     Rect closeR(r.r() - 10.0f - 26.0f, r.cy() - 13.0f, 26.0f, 26.0f);
+    Rect maxR(closeR.x - 4.0f - 26.0f, r.cy() - 13.0f, 26.0f, 26.0f);
     Rect tile(r.x + 10.0f, r.cy() - 14.0f, 28.0f, 28.0f);
     g.fillRound(tile, metrics::R_SM, t.raised);
     g.strokeRound(tile, metrics::R_SM, t.hairline, 1.0f);
     drawIcon(g, Icon::Folder, Rect(tile.cx() - 7.5f, tile.cy() - 7.5f, 15.0f, 15.0f), t.accent_text);
 
     float colX = tile.r() + 8.0f;
-    float colW = std::max(0.0f, closeR.x - 6.0f - colX);
+    float colW = std::max(0.0f, maxR.x - 6.0f - colX);
     float colY = r.cy() - (ts::H2.lh + 1.0f + ts::SMALL.lh) * 0.5f;
     g.drawText(Rect(colX, colY, colW, ts::H2.lh), "Files", ts::H2, t.text, HAlign::Left, VAlign::Middle,
                (unsigned)TextFlags::Ellipsis);
@@ -253,7 +268,8 @@ void paintDockHeader(App& app, Ui& ui, const Palette& t, Rect r) {
                    HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
     }
 
-    widgets::iconBtn(ui, "sftp:dock-close", closeR, Icon::X, IconBtnKind::Ghost, t, 14.0f);
+    widgets::iconBtn(ui, "layout:sftp", maxR, Icon::ArrowRight, IconBtnKind::Ghost, t, 14.0f);
+    widgets::iconBtn(ui, "layout:terminal", closeR, Icon::X, IconBtnKind::Ghost, t, 14.0f);
 }
 
 // Toolbar: single row in the full view (returns 44), two compact rows in the dock (returns 71).

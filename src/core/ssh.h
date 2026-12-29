@@ -69,9 +69,11 @@ public:
     bool sftpUnlink(const std::string& path, std::string& err);
     bool sftpStat(const std::string& path, bool& exists, uint64_t& size, bool& isDir, std::string& err);
     bool sftpDownload(const std::string& remotePath, const std::string& localPath,
-                      const std::function<void(uint64_t done, uint64_t total)>& progress, std::string& err);
+                      const std::function<void(uint64_t done, uint64_t total)>& progress, std::string& err,
+                      const std::atomic<bool>* cancel = nullptr);
     bool sftpUpload(const std::string& localPath, const std::string& remotePath,
-                    const std::function<void(uint64_t done, uint64_t total)>& progress, std::string& err);
+                    const std::function<void(uint64_t done, uint64_t total)>& progress, std::string& err,
+                    const std::atomic<bool>* cancel = nullptr);
 
     // Direct-tcpip channel over this authenticated session (for forwarders).
     LIBSSH2_CHANNEL* openDirectTcpip(const std::string& targetHost, int targetPort, std::string& err);

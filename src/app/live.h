@@ -48,6 +48,8 @@ public:
     std::string sftpHostId;
     std::string sftpRemoteCwd;
     std::string sftpLocalCwd;
+    // Cancellation flags for queued/active SFTP transfer jobs (UI-thread owned; shared with workers).
+    std::map<int, std::shared_ptr<std::atomic<bool>>> sftpTransferCancels;
 
     std::map<std::string, std::unique_ptr<cppterm::LocalForwarder>> forwarders;
 

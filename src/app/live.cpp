@@ -1046,6 +1046,345 @@ std::string tagsJoin(const std::vector<std::string>& tags) {
     return out;
 }
 
+struct SftpTransferItem {
+    int transferId = 0;
+    std::string name;
+    uint64_t totalSize = 0;
+    std::string localPath;   // upload source
+    std::string remoteDir;   // upload destination with trailing '/'
+    std::string remotePath;  // download source
+    std::string localDir;    // download destination
+    std::string destPath;
+    std::string destLabel;
+    FileEntry entry;
+    std::shared_ptr<std::atomic<bool>> cancel;
+};
+
+struct SftpTransferResult {
+    int transferId = 0;
+    std::string name;
+    bool ok = false;
+    bool cancelled = false;
+    std::string error;
+    uint64_t total = 0;
+    double speed = 0.0;
+};
+
+struct SftpRemoteListing {
+    bool attempted = false;
+    bool ok = false;
+    std::vector<FileEntry> entries;
+    std::string err;
+};
+
+void wipeSshAuth(cppterm::SshAuth& auth) {
+    if (!auth.password.empty()) {
+        sodium_memzero(auth.password.data(), auth.password.size());
+        auth.password.clear();
+    }
+    if (!auth.privateKeyOpenSsh.empty()) {
+        sodium_memzero(auth.privateKeyOpenSsh.data(), auth.privateKeyOpenSsh.size());
+        auth.privateKeyOpenSsh.clear();
+    }
+    if (auth.keyPassphrase && !auth.keyPassphrase->empty()) {
+        sodium_memzero(auth.keyPassphrase->data(), auth.keyPassphrase->size());
+        auth.keyPassphrase->clear();
+    }
+}
+
+void finishLiveSftpJob(App& a, LiveBackend& b, TransferDir dir, const std::string& hostId,
+                       const std::string& capturedRemoteKey, const SftpRemoteListing& listing,
+                       const std::vector<SftpTransferResult>& results) {
+    int okCount = 0, failCount = 0;
+    std::string singleName, firstError;
+    for (const auto& res : results) {
+        Transfer* row = nullptr;
+        for (auto& tr : a.sftp.transfers)
+            if (tr.id == res.transferId) {
+                row = &tr;
+                break;
+            }
+        if (!row)
+            continue;
+        if (res.cancelled || row->status == TransferStatus::Cancelled) {
+            if (row->status == TransferStatus::Active)
+                row->status = TransferStatus::Cancelled;
+            continue;
+        }
+        if (row->status != TransferStatus::Active)
+            continue;
+        row->total = res.total > 0 ? res.total : row->total;
+        row->done = res.ok ? (double)row->total : 0.0;
+        row->speed = res.speed;
+        row->status = res.ok ? TransferStatus::Done : TransferStatus::Failed;
+        row->error = res.ok ? "" : res.error;
+        if (res.ok) {
+            ++okCount;
+            singleName = res.name.empty() ? row->name : res.name;
+        } else {
+            ++failCount;
+            if (firstError.empty())
+                firstError = res.error.empty() ? "Transfer failed" : res.error;
+        }
+    }
+    for (const auto& res : results)
+        b.sftpTransferCancels.erase(res.transferId);
+    if (b.sftpHostId == hostId) {
+        if (dir == TransferDir::Upload && listing.attempted) {
+            if ("/" + key(a.sftp.remotePath, "/") == capturedRemoteKey) {
+                if (listing.ok) {
+                    a.sftp.remoteDirs[capturedRemoteKey] = listing.entries;
+                    a.sftp.error.clear();
+                } else {
+                    a.sftp.error = listing.err;
+                    a.sftp.remoteDirs[capturedRemoteKey] = {};
+                }
+            }
+        } else if (dir == TransferDir::Download) {
+            const std::string lk = "/" + key(a.sftp.localPath, "/");
+            a.sftp.localDirs[lk] = enumerateLocal(a.sftp.localPath);
+        }
+    }
+    const bool upload = dir == TransferDir::Upload;
+    const int considered = okCount + failCount;
+    if (considered == 1) {
+        if (okCount == 1)
+            a.addToast(ToastKind::Success, std::string(upload ? "Uploaded “" : "Downloaded “") + singleName + "”");
+        else
+            a.addToast(ToastKind::Danger, std::string(upload ? "Upload failed: " : "Download failed: ") + firstError);
+    } else if (considered > 1) {
+        if (failCount == 0)
+            a.addToast(ToastKind::Success,
+                       std::string(upload ? "Uploaded " : "Downloaded ") + std::to_string(okCount) + " files");
+        else
+            a.addToast(ToastKind::Danger, std::to_string(failCount) + " of " + std::to_string(considered) +
+                                              (upload ? " uploads failed: " : " downloads failed: ") + firstError);
+    }
+}
+
+void queueLiveSftpBatch(App& app, LiveBackend& b, TransferDir dir, std::vector<SftpTransferItem> items) {
+    if (items.empty())
+        return;
+    auto& s = app.sftp;
+    const bool upload = dir == TransferDir::Upload;
+    for (auto& item : items) {
+        item.transferId = s.takeId();
+        item.cancel = std::make_shared<std::atomic<bool>>(false);
+        b.sftpTransferCancels[item.transferId] = item.cancel;
+        Transfer tr;
+        tr.id = item.transferId;
+        tr.name = item.name;
+        tr.dir = dir;
+        tr.destSide = upload ? Side::Remote : Side::Local;
+        tr.destPath = item.destPath;
+        tr.destLabel = item.destLabel;
+        tr.entry = item.entry;
+        tr.total = item.totalSize;
+        tr.done = 0.0;
+        tr.speed = 0.0;
+        tr.status = TransferStatus::Active;
+        s.transfers.push_back(std::move(tr));
+    }
+    if (items.size() == 1)
+        app.addToast(ToastKind::Info, std::string(upload ? "Uploading “" : "Downloading “") + items[0].name + "” → " +
+                                          (upload ? items[0].remoteDir : items[0].destLabel));
+    else
+        app.addToast(ToastKind::Info, std::string(upload ? "Uploading " : "Downloading ") +
+                                          std::to_string(items.size()) + " files → " +
+                                          (upload ? items[0].remoteDir : items[0].destLabel));
+    auto failAll = [&](const std::string& error) {
+        std::vector<SftpTransferResult> results;
+        results.reserve(items.size());
+        for (const auto& item : items) {
+            SftpTransferResult res;
+            res.transferId = item.transferId;
+            res.name = item.name;
+            res.total = item.totalSize;
+            res.error = error;
+            results.push_back(std::move(res));
+        }
+        SftpRemoteListing listing;
+        finishLiveSftpJob(app, b, dir, b.sftpHostId, "/" + key(s.remotePath, "/"), listing, results);
+    };
+    Host* hostPtr = app.hostById(b.sftpHostId);
+    if (!hostPtr) {
+        failAll("Host is no longer available.");
+        return;
+    }
+    Host host = *hostPtr;
+    cppterm::SshAuth auth;
+    std::string err;
+    if (!b.buildAuth(host, auth, err)) {
+        wipeSshAuth(auth);
+        failAll(err.empty() ? "Could not build SSH credentials." : err);
+        return;
+    }
+    std::vector<KnownHost> known = app.data.known_hosts;
+    const std::string hostId = host.id;
+    const std::string remoteKey = "/" + key(s.remotePath, "/");
+    const std::string remoteAbsPath = remoteAbs(s.remotePath);
+    auto ssh = std::make_shared<cppterm::SshSession>();
+    LiveBackend* self = &b;
+    std::thread([self, ssh, host, hostId, known, auth = std::move(auth), items = std::move(items), dir, upload,
+                 remoteKey, remoteAbsPath]() mutable {
+        SftpRemoteListing listing;
+        std::vector<SftpTransferResult> results;
+        results.reserve(items.size());
+        auto finish = [&](std::vector<SftpTransferResult> out) {
+            ssh->close();
+            self->postUI([self, dir, hostId, remoteKey, listing, out = std::move(out)](App& a) {
+                finishLiveSftpJob(a, *self, dir, hostId, remoteKey, listing, out);
+            });
+        };
+        auto failAll = [&](const std::string& error) {
+            results.clear();
+            results.reserve(items.size());
+            for (const auto& item : items) {
+                SftpTransferResult res;
+                res.transferId = item.transferId;
+                res.name = item.name;
+                res.total = item.totalSize;
+                res.error = error;
+                results.push_back(std::move(res));
+            }
+            finish(std::move(results));
+        };
+        std::string err;
+        auto conn = ssh->connect(host.hostname, host.port, known, 12000, err);
+        if (conn != cppterm::SshSession::ConnectResult::Ok) {
+            wipeSshAuth(auth);
+            std::string failErr = err;
+            if (failErr.empty()) {
+                if (conn == cppterm::SshSession::ConnectResult::Mismatch)
+                    failErr = "Host key mismatch";
+                else if (conn == cppterm::SshSession::ConnectResult::UnknownHostKey)
+                    failErr = "Unknown host key";
+                else
+                    failErr = "Connection failed";
+            }
+            failAll(failErr);
+            return;
+        }
+        bool authOk = ssh->authenticate(auth, err);
+        wipeSshAuth(auth);
+        if (!authOk) {
+            failAll(err.empty() ? "Authentication failed" : err);
+            return;
+        }
+        if (!ssh->sftpInit(err)) {
+            failAll(err.empty() ? "Could not start the SFTP subsystem" : err);
+            return;
+        }
+        for (const auto& item : items) {
+            SftpTransferResult res;
+            res.transferId = item.transferId;
+            res.name = item.name;
+            res.total = item.totalSize;
+            const std::atomic<bool>* cancel = item.cancel ? item.cancel.get() : nullptr;
+            auto started = std::chrono::steady_clock::now();
+            auto lastPost = started;
+            uint64_t observedTotal = item.totalSize;
+            auto progress = [&](uint64_t done, uint64_t total) {
+                if (total > 0)
+                    observedTotal = total;
+                auto now = std::chrono::steady_clock::now();
+                if (now - lastPost < std::chrono::milliseconds(50))
+                    return;
+                lastPost = now;
+                double secs = std::chrono::duration<double>(now - started).count();
+                double speed = secs > 1e-4 ? (double)done / secs : 0.0;
+                self->postUI([id = item.transferId, done, total, speed](App& a) {
+                    for (auto& tr : a.sftp.transfers) {
+                        if (tr.id != id)
+                            continue;
+                        if (tr.status == TransferStatus::Active) {
+                            tr.done = (double)done;
+                            tr.total = total;
+                            tr.speed = speed;
+                        }
+                        break;
+                    }
+                });
+            };
+            bool ok = false;
+            bool cancelled = cancel && cancel->load();
+            std::string transferErr;
+            if (cancelled) {
+                transferErr = "Cancelled";
+            } else if (upload) {
+                const std::string finalPath = item.remoteDir + item.name;
+                const std::string partPath = finalPath + ".part";
+                ok = ssh->sftpUpload(item.localPath, partPath, progress, transferErr, cancel);
+                if (ok && cancel && cancel->load()) {
+                    std::string cleanupErr;
+                    ssh->sftpUnlink(partPath, cleanupErr);
+                    ok = false;
+                    cancelled = true;
+                    transferErr = "Cancelled";
+                }
+                if (ok) {
+                    if (!ssh->sftpRename(partPath, finalPath, transferErr)) {
+                        ok = false;
+                        std::string cleanupErr;
+                        ssh->sftpUnlink(partPath, cleanupErr);
+                    }
+                } else {
+                    std::string cleanupErr;
+                    ssh->sftpUnlink(partPath, cleanupErr);
+                    if (cancel && cancel->load())
+                        cancelled = true;
+                    if (cancelled && transferErr.empty())
+                        transferErr = "Cancelled";
+                }
+            } else {
+                const std::string partPath = localJoin(item.localDir, item.name + ".part");
+                const std::string finalPath = localJoin(item.localDir, item.name);
+                ok = ssh->sftpDownload(item.remotePath, partPath, progress, transferErr, cancel);
+                if (ok && cancel && cancel->load()) {
+                    std::error_code ec;
+                    fs::remove(fs::u8path(partPath), ec);
+                    ok = false;
+                    cancelled = true;
+                    transferErr = "Cancelled";
+                }
+                if (ok) {
+                    std::error_code ec;
+                    fs::remove(fs::u8path(finalPath), ec);
+                    fs::rename(fs::u8path(partPath), fs::u8path(finalPath), ec);
+                    if (ec) {
+                        ok = false;
+                        transferErr = "Couldn't finalize downloaded file: " + ec.message();
+                        fs::remove(fs::u8path(partPath), ec);
+                    }
+                } else {
+                    std::error_code ec;
+                    fs::remove(fs::u8path(partPath), ec);
+                    if (cancel && cancel->load())
+                        cancelled = true;
+                    if (cancelled && transferErr.empty())
+                        transferErr = "Cancelled";
+                }
+            }
+            double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            res.ok = ok;
+            res.cancelled = cancelled && !ok;
+            res.error =
+                ok ? "" : (transferErr.empty() ? (res.cancelled ? "Cancelled" : "Transfer failed") : transferErr);
+            res.total = observedTotal;
+            res.speed = ok && secs > 1e-4 ? (double)observedTotal / secs : 0.0;
+            results.push_back(std::move(res));
+        }
+        if (upload && !items.empty()) {
+            listing.attempted = true;
+            listing.err.clear();
+            listing.ok = ssh->sftpList(remoteAbsPath, listing.entries, listing.err);
+            if (!listing.ok && listing.err.empty())
+                listing.err = "Couldn't list remote folder";
+        }
+        finish(std::move(results));
+    }).detach();
+}
+
 void refreshLiveSftpViews(App& app, LiveBackend& b) {
     if (!b.sftpSsh)
         return;
@@ -1753,8 +2092,8 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
                     (*destEntries)[(size_t)externalFolder].kind == FileKind::Dir)
                     rdir += (*destEntries)[(size_t)externalFolder].name + "/";
             }
-            int okCount = 0, failCount = 0;
-            std::string firstError, singleName;
+            std::vector<SftpTransferItem> items;
+            items.reserve(paths.size());
             for (const std::string& path : paths) {
                 fs::path localPath = fs::u8path(path);
                 const std::string name = pathUtf8(localPath.filename());
@@ -1762,48 +2101,17 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
                 uint64_t size = fs::is_regular_file(localPath, ec) ? (uint64_t)fs::file_size(localPath, ec) : 0;
                 if (ec)
                     size = 0;
-                const std::string finalPath = rdir + name;
-                const std::string partPath = finalPath + ".part";
-                auto t0 = std::chrono::steady_clock::now();
-                std::string err;
-                bool ok = b.sftpSsh->sftpUpload(path, partPath, nullptr, err);
-                if (ok)
-                    ok = b.sftpSsh->sftpRename(partPath, finalPath, err);
-                double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                Transfer tr;
-                tr.id = s.takeId();
-                tr.name = name;
-                tr.dir = TransferDir::Upload;
-                tr.destSide = Side::Remote;
-                tr.destPath = rdir;
-                tr.destLabel = rdir;
-                tr.entry = FileEntry{name, kindForName(name), size, ""};
-                tr.total = size;
-                tr.done = ok ? (double)size : 0;
-                tr.speed = secs > 0.001 ? (double)size / secs : 0;
-                tr.status = ok ? TransferStatus::Done : TransferStatus::Failed;
-                tr.error = ok ? "" : err;
-                s.transfers.push_back(tr);
-                if (ok) {
-                    ++okCount;
-                    singleName = name;
-                } else {
-                    ++failCount;
-                    if (firstError.empty())
-                        firstError = err;
-                }
+                SftpTransferItem item;
+                item.name = name;
+                item.totalSize = size;
+                item.localPath = path;
+                item.remoteDir = rdir;
+                item.destPath = rdir;
+                item.destLabel = rdir;
+                item.entry = FileEntry{name, kindForName(name), size, ""};
+                items.push_back(std::move(item));
             }
-            refreshLiveSftpViews(app, b);
-            if (paths.size() == 1) {
-                if (okCount == 1)
-                    app.addToast(ToastKind::Success, "Uploaded “" + singleName + "”");
-                else
-                    app.addToast(ToastKind::Danger, "Upload failed: " + firstError);
-            } else if (failCount == 0)
-                app.addToast(ToastKind::Success, "Uploaded " + std::to_string(okCount) + " files");
-            else
-                app.addToast(ToastKind::Danger, std::to_string(failCount) + " of " + std::to_string(paths.size()) +
-                                                    " uploads failed: " + firstError);
+            queueLiveSftpBatch(app, b, TransferDir::Upload, std::move(items));
             return true;
         }
     }
@@ -2061,32 +2369,15 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
                 (*destEntries)[(size_t)dropFolderRow].kind == FileKind::Dir)
                 rdir += (*destEntries)[(size_t)dropFolderRow].name + "/";
         }
-        std::string dest = rdir + ent.name + ".part";
-        auto t0 = std::chrono::steady_clock::now();
-        std::string err;
-        bool ok = b.sftpSsh->sftpUpload(localJoin(localAbs(s.localPath), ent.name), dest, nullptr, err);
-        if (ok)
-            ok = b.sftpSsh->sftpRename(dest, rdir + ent.name, err);
-        double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        Transfer tr;
-        tr.id = s.takeId();
-        tr.name = ent.name;
-        tr.dir = TransferDir::Upload;
-        tr.destSide = Side::Remote;
-        tr.destPath = rdir;
-        tr.destLabel = rdir;
-        tr.entry = ent;
-        tr.total = ent.size;
-        tr.done = ok ? (double)ent.size : 0;
-        tr.speed = secs > 0.001 ? (double)ent.size / secs : 0;
-        tr.status = ok ? TransferStatus::Done : TransferStatus::Failed;
-        tr.error = ok ? "" : err;
-        s.transfers.push_back(tr);
-        refreshLiveSftpViews(app, b);
-        if (ok)
-            app.addToast(ToastKind::Success, "Uploaded “" + ent.name + "”");
-        else
-            app.addToast(ToastKind::Danger, "Upload failed: " + err);
+        SftpTransferItem item;
+        item.name = ent.name;
+        item.totalSize = ent.size;
+        item.localPath = localJoin(localAbs(s.localPath), ent.name);
+        item.remoteDir = rdir;
+        item.destPath = rdir;
+        item.destLabel = rdir;
+        item.entry = ent;
+        queueLiveSftpBatch(app, b, TransferDir::Upload, {std::move(item)});
         return true;
     }
     if (id == "sftp:download" || (isDrop && dropFrom == Side::Remote)) {
@@ -2129,40 +2420,15 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
                 destLabel = folder;
             }
         }
-        std::string part = localJoin(ldir, ent.name + ".part"), finalPath = localJoin(ldir, ent.name);
-        auto t0 = std::chrono::steady_clock::now();
-        std::string err;
-        bool ok = b.sftpSsh->sftpDownload(rdir + ent.name, part, nullptr, err);
-        if (ok) {
-            std::error_code ec;
-            fs::remove(fs::u8path(finalPath), ec);
-            fs::rename(fs::u8path(part), fs::u8path(finalPath), ec);
-            if (ec) {
-                ok = false;
-                err = "Couldn't finalize downloaded file: " + ec.message();
-                fs::remove(fs::u8path(part), ec);
-            }
-        }
-        double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        Transfer tr;
-        tr.id = s.takeId();
-        tr.name = ent.name;
-        tr.dir = TransferDir::Download;
-        tr.destSide = Side::Local;
-        tr.destPath = ldir;
-        tr.destLabel = destLabel;
-        tr.entry = ent;
-        tr.total = ent.size;
-        tr.done = ok ? (double)ent.size : 0;
-        tr.speed = secs > 0.001 ? (double)ent.size / secs : 0;
-        tr.status = ok ? TransferStatus::Done : TransferStatus::Failed;
-        tr.error = ok ? "" : err;
-        s.transfers.push_back(tr);
-        refreshLiveSftpViews(app, b);
-        if (ok)
-            app.addToast(ToastKind::Success, "Downloaded “" + ent.name + "”");
-        else
-            app.addToast(ToastKind::Danger, "Download failed: " + err);
+        SftpTransferItem item;
+        item.name = ent.name;
+        item.totalSize = ent.size;
+        item.remotePath = rdir + ent.name;
+        item.localDir = ldir;
+        item.destPath = ldir;
+        item.destLabel = destLabel;
+        item.entry = ent;
+        queueLiveSftpBatch(app, b, TransferDir::Download, {std::move(item)});
         return true;
     }
     if (starts("sftp:cancel:")) {
@@ -2172,9 +2438,13 @@ bool liveSftpCommand(App& app, LiveBackend& b, const std::string& id) {
         } catch (...) {
         }
         for (auto& t : s.transfers)
-            if (t.id == tid) {
+            if (t.id == tid && t.status == TransferStatus::Active) {
+                auto it = b.sftpTransferCancels.find(tid);
+                if (it != b.sftpTransferCancels.end() && it->second)
+                    it->second->store(true);
                 t.status = TransferStatus::Cancelled;
                 app.addToast(ToastKind::Info, "Transfer cancelled: “" + t.name + "”");
+                break;
             }
         return true;
     }
