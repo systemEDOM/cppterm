@@ -228,7 +228,7 @@ jobs:
           # bundle users are meant to download manually.
           Copy-Item -Force build-qt\cppterm.exe "dist\cppterm-$env:VERSION-windows-x64-updater-payload.bin"
           foreach ($name in @("cppterm-$env:VERSION-windows-x64-updater-payload.bin", "CppTerm-$env:VERSION-x64.exe")) {
-            if (-not (Test-Path -LiteralPath $path)) { throw "Missing expected release asset: $path" }
+            if (-not (Test-Path -LiteralPath $name)) { throw "Missing expected release asset: $name" }
           }
           Get-ChildItem dist | Select-Object Name, Length
 

@@ -627,12 +627,12 @@ int main(int argc, char** argv) {
             return mime;
         };
         auto sendDragEnter = [&](QPointF p, QMimeData& mime) {
-            QDragEnterEvent ev(p, Qt::CopyAction | Qt::MoveAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QDragEnterEvent ev(p.toPoint(), Qt::CopyAction | Qt::MoveAction, &mime, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(canvas.get(), &ev);
             return ev.isAccepted();
         };
         auto sendDragMove = [&](QPointF p, QMimeData& mime) {
-            QDragMoveEvent ev(p, Qt::CopyAction | Qt::MoveAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QDragMoveEvent ev(p.toPoint(), Qt::CopyAction | Qt::MoveAction, &mime, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(canvas.get(), &ev);
             return ev.isAccepted();
         };
