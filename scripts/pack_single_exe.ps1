@@ -58,7 +58,7 @@ $stubVersionLines = @(
 $compile = "export MSYSTEM=UCRT64; export PATH=/ucrt64/bin:`$PATH; cd '$rootUnix' || exit 1; " +
     "windres -I '$binUnix' -I . tools/sfx_stub.rc -O coff -o '$binUnix/sfx_stub_res.o' || exit 1; " +
     "g++ -std=c++20 -Os -mwindows -DUNICODE -D_UNICODE -DNOMINMAX -c tools/sfx_stub.cpp -o '$binUnix/sfx_stub.o' || exit 1; " +
-    "g++ '$binUnix/sfx_stub.o' '$binUnix/sfx_stub_res.o' -o '$binUnix/sfx_stub.exe' -s -static -static-libgcc -static-libstdc++ -llzma || exit 1; " +
+    "g++ '$binUnix/sfx_stub.o' '$binUnix/sfx_stub_res.o' -o '$binUnix/sfx_stub.exe' -mwindows -s -static -static-libgcc -static-libstdc++ -llzma || exit 1; " +
     "g++ -std=c++20 -O2 -municode -DUNICODE -D_UNICODE -DNOMINMAX tools/sfx_pack.cpp -o '$binUnix/sfx_pack.exe' -static -static-libgcc -static-libstdc++ -llzma || exit 1"
 & $bash -lc $compile
 if ($LASTEXITCODE -ne 0) { throw "Failed to compile single-file launcher tools ($LASTEXITCODE)" }
