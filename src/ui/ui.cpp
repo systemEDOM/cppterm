@@ -1,6 +1,324 @@
 #include "ui/ui.h"
 #include <algorithm>
 #include <cmath>
+#include <vector>
+
+namespace {
+
+bool isContinuationByte(unsigned char c) {
+    return (c & 0xC0) == 0x80;
+}
+
+// Previous UTF-8 codepoint boundary before pos (clamped to [0, size]).
+size_t prevBoundary(const std::string& s, size_t pos) {
+    if (pos > s.size())
+        pos = s.size();
+    if (pos == 0)
+        return 0;
+    size_t p = pos - 1;
+    while (p > 0 && isContinuationByte((unsigned char)s[p]))
+        --p;
+    return p;
+}
+
+// Next UTF-8 codepoint boundary after pos.
+size_t nextBoundary(const std::string& s, size_t pos) {
+    if (pos >= s.size())
+        return s.size();
+    size_t p = pos + 1;
+    while (p < s.size() && isContinuationByte((unsigned char)s[p]))
+        ++p;
+    return p;
+}
+
+void snapToBoundary(const std::string& s, size_t& pos) {
+    if (pos > s.size())
+        pos = s.size();
+    if (pos > 0 && pos < s.size() && isContinuationByte((unsigned char)s[pos]))
+        pos = prevBoundary(s, pos);
+}
+
+size_t countCodepointsBefore(const std::string& s, size_t pos) {
+    if (pos > s.size())
+        pos = s.size();
+    size_t n = 0, p = 0;
+    while (p < pos) {
+        p = nextBoundary(s, p);
+        ++n;
+    }
+    return n;
+}
+
+bool isWordCp(const std::string& s, size_t pos) {
+    unsigned char c = (unsigned char)s[pos];
+    if (c >= 0x80)
+        return true;  // multibyte codepoints count as word characters
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+size_t wordLeftBoundary(const std::string& s, size_t pos) {
+    snapToBoundary(s, pos);
+    while (pos > 0) {
+        size_t p = prevBoundary(s, pos);
+        if (isWordCp(s, p))
+            break;
+        pos = p;
+    }
+    while (pos > 0) {
+        size_t p = prevBoundary(s, pos);
+        if (!isWordCp(s, p))
+            break;
+        pos = p;
+    }
+    return pos;
+}
+
+size_t wordRightBoundary(const std::string& s, size_t pos) {
+    snapToBoundary(s, pos);
+    while (pos < s.size() && isWordCp(s, pos))
+        pos = nextBoundary(s, pos);
+    while (pos < s.size() && !isWordCp(s, pos))
+        pos = nextBoundary(s, pos);
+    return pos;
+}
+
+// Multiline logical-line helpers (lines separated by '\n').
+size_t paragraphStartAt(const std::string& s, size_t pos) {
+    if (pos > s.size())
+        pos = s.size();
+    if (pos == 0)
+        return 0;
+    size_t nl = s.rfind('\n', pos - 1);
+    return nl == std::string::npos ? 0 : nl + 1;
+}
+
+size_t paragraphEndAt(const std::string& s, size_t pos) {
+    if (pos > s.size())
+        pos = s.size();
+    size_t nl = s.find('\n', pos);
+    return nl == std::string::npos ? s.size() : nl;
+}
+
+size_t offsetAtColumn(const std::string& s, size_t lineStart, size_t lineEnd, size_t column) {
+    size_t p = lineStart, col = 0;
+    while (col < column && p < lineEnd) {
+        p = nextBoundary(s, p);
+        if (p > lineEnd)
+            p = lineEnd;
+        ++col;
+    }
+    return p;
+}
+
+size_t verticalLineCaret(const std::string& s, size_t caret, int dir) {
+    snapToBoundary(s, caret);
+    size_t lineStart = paragraphStartAt(s, caret);
+    size_t lineEnd = paragraphEndAt(s, caret);
+    size_t column = 0;
+    for (size_t p = lineStart; p < caret && p < lineEnd; p = nextBoundary(s, p))
+        ++column;
+    if (dir < 0) {
+        if (lineStart == 0)
+            return caret;
+        size_t prevEnd = lineStart - 1;  // '\n' terminating the previous logical line
+        size_t prevStart = paragraphStartAt(s, prevEnd);
+        return offsetAtColumn(s, prevStart, prevEnd, column);
+    }
+    if (lineEnd >= s.size())
+        return caret;
+    size_t nextStart = lineEnd + 1;
+    size_t nextEnd = paragraphEndAt(s, nextStart);
+    return offsetAtColumn(s, nextStart, nextEnd, column);
+}
+
+std::string normalizeInsertText(const std::string& in, bool multiline) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        char c = in[i];
+        if (c == '\r') {
+            if (i + 1 < in.size() && in[i + 1] == '\n')
+                ++i;
+            if (multiline)
+                out += '\n';
+        } else if (c == '\n') {
+            if (multiline)
+                out += '\n';
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+std::string maskedBullets(size_t n) {
+    std::string out;
+    out.reserve(n * 3);
+    for (size_t i = 0; i < n; ++i)
+        out += "\xE2\x80\xA2";
+    return out;
+}
+
+float maskedWidth(Gfx& g, size_t cps, const TextStyle& st) {
+    if (cps == 0)
+        return 0.0f;
+    return g.textWidth(maskedBullets(cps), st);
+}
+
+// Pixel width of the display prefix before original byte offset `bytePos`.
+float displayWidthBefore(Gfx& g, const std::string& value, const TextStyle& st, bool masked, size_t bytePos) {
+    snapToBoundary(value, bytePos);
+    if (masked)
+        return maskedWidth(g, countCodepointsBefore(value, bytePos), st);
+    if (bytePos == 0)
+        return 0.0f;
+    return g.textWidth(value.substr(0, bytePos), st);
+}
+
+// Nearest caret boundary in original value bytes to a click at clickX (text starts at textX).
+size_t nearestCaretFromX(Gfx& g, const std::string& value, const TextStyle& st, bool masked, float clickX,
+                         float textX) {
+    if (value.empty())
+        return 0;
+    size_t best = 0;
+    float bestDist = std::fabs(clickX - textX);
+    size_t pos = 0, cps = 0;
+    while (pos < value.size()) {
+        pos = nextBoundary(value, pos);
+        ++cps;
+        float w = masked ? maskedWidth(g, cps, st) : g.textWidth(value.substr(0, pos), st);
+        float d = std::fabs(clickX - (textX + w));
+        if (d < bestDist) {
+            bestDist = d;
+            best = pos;
+        }
+    }
+    return best;
+}
+
+struct WrapLine {
+    size_t start = 0;
+    size_t end = 0;
+    float width = 0.0f;
+};
+
+// Greedy word wrap on UTF-8 byte offsets (matches the textArea layout; newlines split paragraphs).
+std::vector<WrapLine> wrapTextLines(Gfx& g, const std::string& text, const TextStyle& st, float maxW) {
+    std::vector<WrapLine> out;
+    const size_t n = text.size();
+    auto widthOf = [&](size_t a, size_t b) -> float {
+        if (b <= a)
+            return 0.0f;
+        return g.textWidth(text.substr(a, b - a), st);
+    };
+    size_t paraStart = 0;
+    for (;;) {
+        size_t nl = text.find('\n', paraStart);
+        size_t paraEnd = nl == std::string::npos ? n : nl;
+        if (paraStart >= paraEnd) {
+            out.push_back(WrapLine{paraStart, paraStart, 0.0f});
+        } else {
+            float totalW = widthOf(paraStart, paraEnd);
+            if (maxW <= 0.0f || totalW <= maxW + 0.25f) {
+                out.push_back(WrapLine{paraStart, paraEnd, totalW});
+            } else {
+                size_t lineStart = paraStart;
+                size_t i = paraStart;
+                while (i < paraEnd) {
+                    size_t ws = i;
+                    while (ws < paraEnd && text[ws] == ' ')
+                        ++ws;
+                    if (ws >= paraEnd) {
+                        i = paraEnd;
+                        break;
+                    }
+                    size_t we = ws;
+                    while (we < paraEnd && text[we] != ' ')
+                        ++we;
+                    if (widthOf(lineStart, we) <= maxW + 0.25f) {
+                        i = we;
+                        continue;
+                    }
+                    if (ws > lineStart) {
+                        bool hasContent = false;
+                        for (size_t t = lineStart; t < i; ++t)
+                            if (text[t] != ' ') {
+                                hasContent = true;
+                                break;
+                            }
+                        if (hasContent) {
+                            out.push_back(WrapLine{lineStart, ws, widthOf(lineStart, ws)});
+                            lineStart = ws;
+                            i = ws;
+                            continue;
+                        }
+                        if (widthOf(ws, we) <= maxW + 0.25f) {
+                            lineStart = ws;
+                            i = ws;
+                            continue;
+                        }
+                    }
+                    // Break a too-long word per codepoint.
+                    size_t cp = ws;
+                    while (cp < we) {
+                        size_t nx = nextBoundary(text, cp);
+                        if (nx > we)
+                            nx = we;
+                        if (cp > lineStart && widthOf(lineStart, nx) > maxW + 0.25f) {
+                            out.push_back(WrapLine{lineStart, cp, widthOf(lineStart, cp)});
+                            lineStart = cp;
+                        }
+                        cp = nx;
+                    }
+                    i = we;
+                }
+                if (lineStart < paraEnd)
+                    out.push_back(WrapLine{lineStart, paraEnd, widthOf(lineStart, paraEnd)});
+            }
+        }
+        if (nl == std::string::npos)
+            break;
+        paraStart = nl + 1;
+        if (paraStart >= n) {
+            out.push_back(WrapLine{paraStart, paraStart, 0.0f});
+            break;
+        }
+    }
+    return out;
+}
+
+size_t nearestOffsetOnLine(Gfx& g, const std::string& value, const WrapLine& line, const TextStyle& st, float clickX) {
+    if (line.start >= line.end)
+        return line.start;
+    size_t best = line.start;
+    float bestDist = std::fabs(clickX);
+    size_t pos = line.start;
+    while (pos < line.end) {
+        size_t nx = nextBoundary(value, pos);
+        if (nx > line.end)
+            nx = line.end;
+        float w = g.textWidth(value.substr(line.start, nx - line.start), st);
+        float d = std::fabs(clickX - w);
+        if (d < bestDist) {
+            bestDist = d;
+            best = nx;
+        }
+        pos = nx;
+    }
+    return best;
+}
+
+size_t textAreaOffsetAtPoint(Gfx& g, const std::string& value, const std::vector<WrapLine>& lines, const TextStyle& st,
+                             const Rect& inner, float x, float y) {
+    if (lines.empty())
+        return 0;
+    float lh = std::max(st.lh, 1.0f);
+    int idx = (int)std::floor((y - inner.y) / lh);
+    idx = std::clamp(idx, 0, (int)lines.size() - 1);
+    return nearestOffsetOnLine(g, value, lines[(size_t)idx], st, x - inner.x);
+}
+
+}  // namespace
 
 // ============================ Ui core ============================
 
@@ -11,7 +329,12 @@ void Ui::beginFrame(Gfx& gfx, const Palette& pal, float mouseX, float mouseY) {
     my = mouseY;
     hits.clear();
     scrollAreas.clear();
-    bindings.clear();
+    bindingsTouched.clear();
+    // Focus moved away from the field whose edit state we kept: drop the old caret state.
+    if (!edit.id.empty() && edit.id != focus) {
+        edit = InputEdit{};
+        inputScrollX = 0.0f;
+    }
     // Refresh hover from the last painted frame so hover styles are current during paint.
     std::string h = hitAt(mx, my);
     if (h != hot)
@@ -19,6 +342,16 @@ void Ui::beginFrame(Gfx& gfx, const Palette& pal, float mouseX, float mouseY) {
 }
 
 void Ui::endFrame() {
+    // Keep the bindings from the frame that was just painted (events read them between frames),
+    // but drop anything that was not registered in this frame.
+    for (auto it = bindings.begin(); it != bindings.end();) {
+        if (!bindingsTouched.count(it->first))
+            it = bindings.erase(it);
+        else
+            ++it;
+    }
+    bindingsTouched.clear();
+    inputPointer = InputPointer{};
     prevHits = hits;
     prevScrollAreas = scrollAreas;
 }
@@ -41,6 +374,26 @@ void Ui::mouseMove(float x, float y) {
     mx = x;
     my = y;
     hot = hitAt(x, y);
+    // An active press on a bound text input updates the pending drag position.
+    if (!active.empty()) {
+        auto it = bindings.find(active);
+        if (it != bindings.end()) {
+            if (inputPointer.id != active) {
+                inputPointer.id = active;
+                if (inputPressId == active) {
+                    // A paint consumed the initial press: keep the original press anchor.
+                    inputPointer.pressX = inputPressX;
+                    inputPointer.pressY = inputPressY;
+                } else {
+                    inputPointer.pressX = x;
+                    inputPointer.pressY = y;
+                }
+            }
+            inputPointer.x = x;
+            inputPointer.y = y;
+            inputPointer.dragging = true;
+        }
+    }
 }
 
 void Ui::mouseDown(float x, float y) {
@@ -48,6 +401,9 @@ void Ui::mouseDown(float x, float y) {
     my = y;
     std::string id = hitAt(x, y);
     active = id;
+    inputPointer = InputPointer{};
+    inputPressId.clear();
+    inputPressX = inputPressY = 0.0f;
     // Find topmost hit with this id to check focusability.
     bool focusable = false;
     for (auto it = prevHits.rbegin(); it != prevHits.rend(); ++it) {
@@ -60,6 +416,16 @@ void Ui::mouseDown(float x, float y) {
         focus = id;
     else if (!id.empty() || !focusable)
         focus.clear();
+    // A press on a bound input queues a click/drag to place the caret on the next paint.
+    if (!id.empty() && bindings.find(id) != bindings.end()) {
+        inputPressId = id;
+        inputPressX = x;
+        inputPressY = y;
+        inputPointer.id = id;
+        inputPointer.pressX = inputPointer.x = x;
+        inputPointer.pressY = inputPointer.y = y;
+        inputPointer.dragging = false;
+    }
 }
 
 void Ui::mouseUp(float x, float y, std::string& outClicked) {
@@ -69,6 +435,8 @@ void Ui::mouseUp(float x, float y, std::string& outClicked) {
     if (!active.empty() && hitAt(x, y) == active)
         outClicked = active;
     active.clear();
+    inputPressId.clear();
+    inputPressX = inputPressY = 0.0f;
 }
 
 float Ui::scrollBegin(const std::string& id, Rect viewport, float contentH) {
@@ -105,38 +473,293 @@ bool Ui::onWheel(float delta) {
 
 void Ui::clearBindings() {
     bindings.clear();
+    bindingsTouched.clear();
+    edit = InputEdit{};
+    inputScrollX = 0.0f;
+    inputPointer = InputPointer{};
+    inputPressId.clear();
+    inputPressX = inputPressY = 0.0f;
 }
-void Ui::bindInput(const std::string& id, std::string* value) {
-    bindings[id] = value;
+void Ui::bindInput(const std::string& id, std::string* value, bool multiline) {
+    bindings[id] = BoundInput{value, multiline};
+    bindingsTouched.insert(id);
 }
 std::string* Ui::focusedInput() const {
     auto it = bindings.find(focus);
-    return it == bindings.end() ? nullptr : it->second;
+    return it == bindings.end() ? nullptr : it->second.value;
 }
-static void popUtf8(std::string& s) {
-    while (!s.empty()) {
-        unsigned char c = (unsigned char)s.back();
-        s.pop_back();
-        if ((c & 0xC0) != 0x80)
+bool Ui::focusedInputIsMultiline() const {
+    auto it = bindings.find(focus);
+    return it != bindings.end() && it->second.multiline;
+}
+
+void Ui::syncInputState() {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value) {
+        if (!edit.id.empty() && edit.id != focus) {
+            edit = InputEdit{};
+            inputScrollX = 0.0f;
+        }
+        return;
+    }
+    const BoundInput& b = it->second;
+    if (edit.id != focus || edit.value != b.value) {
+        edit.id = focus;
+        edit.value = b.value;
+        edit.multiline = b.multiline;
+        edit.caret = edit.anchor = b.value->size();
+        edit.snapshot = *b.value;
+        inputScrollX = 0.0f;
+        return;
+    }
+    edit.multiline = b.multiline;
+    if (*b.value != edit.snapshot) {
+        // The bound string changed from outside the edit model (e.g. a picked candidate):
+        // keep the caret safe, moving it to the new end when it sat at the old end.
+        bool wasAtEnd = edit.caret == edit.snapshot.size() && edit.anchor == edit.snapshot.size();
+        edit.snapshot = *b.value;
+        if (wasAtEnd)
+            edit.caret = edit.anchor = b.value->size();
+        else {
+            edit.caret = std::min(edit.caret, b.value->size());
+            edit.anchor = std::min(edit.anchor, b.value->size());
+        }
+    }
+    snapToBoundary(*b.value, edit.caret);
+    snapToBoundary(*b.value, edit.anchor);
+}
+
+size_t Ui::inputCaretPos() const {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return 0;
+    if (edit.id != focus || edit.value != it->second.value)
+        return it->second.value->size();
+    return std::min(edit.caret, it->second.value->size());
+}
+
+size_t Ui::inputAnchorPos() const {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return 0;
+    if (edit.id != focus || edit.value != it->second.value)
+        return it->second.value->size();
+    return std::min(edit.anchor, it->second.value->size());
+}
+
+void Ui::setInputCaretAnchor(size_t caret, size_t anchor) {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return;
+    syncInputState();
+    const std::string* s = it->second.value;
+    snapToBoundary(*s, caret);
+    snapToBoundary(*s, anchor);
+    edit.caret = caret;
+    edit.anchor = anchor;
+}
+
+bool Ui::consumeInputPointer(const std::string& id, InputPointer& out) {
+    if (inputPointer.id != id)
+        return false;
+    out = inputPointer;
+    inputPointer = InputPointer{};
+    return true;
+}
+
+bool Ui::insertFocused(const std::string& utf8) {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    syncInputState();
+    std::string* s = it->second.value;
+    std::string ins = normalizeInsertText(utf8, edit.multiline);
+    if (ins.empty())
+        return true;
+    size_t a = std::min(edit.caret, edit.anchor);
+    size_t b = std::max(edit.caret, edit.anchor);
+    if (b > a)
+        s->erase(a, b - a);
+    s->insert(a, ins);
+    edit.caret = edit.anchor = a + ins.size();
+    edit.snapshot = *s;
+    return true;
+}
+
+bool Ui::deleteFocusedSelection() {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    syncInputState();
+    std::string* s = it->second.value;
+    size_t a = std::min(edit.caret, edit.anchor);
+    size_t b = std::max(edit.caret, edit.anchor);
+    if (b <= a)
+        return false;
+    s->erase(a, b - a);
+    edit.caret = edit.anchor = a;
+    edit.snapshot = *s;
+    return true;
+}
+
+bool Ui::backspaceFocused() {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    if (deleteFocusedSelection())
+        return true;
+    syncInputState();
+    std::string* s = it->second.value;
+    if (edit.caret == 0)
+        return false;
+    size_t p = prevBoundary(*s, edit.caret);
+    s->erase(p, edit.caret - p);
+    edit.caret = edit.anchor = p;
+    edit.snapshot = *s;
+    return true;
+}
+
+bool Ui::deleteFocused() {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    if (deleteFocusedSelection())
+        return true;
+    syncInputState();
+    std::string* s = it->second.value;
+    if (edit.caret >= s->size())
+        return false;
+    size_t nx = nextBoundary(*s, edit.caret);
+    s->erase(edit.caret, nx - edit.caret);
+    edit.snapshot = *s;
+    return true;
+}
+
+bool Ui::deleteWordBackFocused() {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    if (deleteFocusedSelection())
+        return true;
+    syncInputState();
+    std::string* s = it->second.value;
+    if (edit.caret == 0)
+        return false;
+    size_t p = wordLeftBoundary(*s, edit.caret);
+    if (p >= edit.caret)
+        return false;
+    s->erase(p, edit.caret - p);
+    edit.caret = edit.anchor = p;
+    edit.snapshot = *s;
+    return true;
+}
+
+bool Ui::deleteWordForwardFocused() {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    if (deleteFocusedSelection())
+        return true;
+    syncInputState();
+    std::string* s = it->second.value;
+    if (edit.caret >= s->size())
+        return false;
+    size_t nx = wordRightBoundary(*s, edit.caret);
+    if (nx <= edit.caret)
+        return false;
+    s->erase(edit.caret, nx - edit.caret);
+    edit.anchor = edit.caret;
+    edit.snapshot = *s;
+    return true;
+}
+
+bool Ui::selectAllFocused() {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    syncInputState();
+    edit.anchor = 0;
+    edit.caret = it->second.value->size();
+    return true;
+}
+
+std::string Ui::selectedFocusedText() const {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return "";
+    const std::string* s = it->second.value;
+    if (edit.id != focus || edit.value != s || *s != edit.snapshot || edit.caret == edit.anchor)
+        return "";
+    size_t a = std::min(edit.caret, edit.anchor);
+    size_t b = std::min(std::max(edit.caret, edit.anchor), s->size());
+    if (a >= b)
+        return "";
+    return s->substr(a, b - a);
+}
+
+bool Ui::moveFocusedCaret(CaretMove move, bool extendSelection) {
+    auto it = bindings.find(focus);
+    if (it == bindings.end() || !it->second.value)
+        return false;
+    syncInputState();
+    std::string* s = it->second.value;
+    bool multiline = edit.multiline;
+    size_t caret = edit.caret;
+    size_t anchor = edit.anchor;
+    size_t selMin = std::min(caret, anchor);
+    size_t selMax = std::max(caret, anchor);
+
+    if (selMin != selMax && !extendSelection) {
+        bool plainMove = (move == CaretMove::Left || move == CaretMove::Right || move == CaretMove::WordLeft ||
+                          move == CaretMove::WordRight || move == CaretMove::Up || move == CaretMove::Down);
+        if (plainMove) {
+            bool backward = (move == CaretMove::Left || move == CaretMove::WordLeft || move == CaretMove::Up);
+            size_t pos = backward ? selMin : selMax;
+            edit.caret = edit.anchor = pos;
+            return true;
+        }
+    }
+
+    size_t next = caret;
+    switch (move) {
+        case CaretMove::Left:
+            next = prevBoundary(*s, caret);
+            break;
+        case CaretMove::Right:
+            next = nextBoundary(*s, caret);
+            break;
+        case CaretMove::WordLeft:
+            next = wordLeftBoundary(*s, caret);
+            break;
+        case CaretMove::WordRight:
+            next = wordRightBoundary(*s, caret);
+            break;
+        case CaretMove::Home:
+            next = multiline ? paragraphStartAt(*s, caret) : 0;
+            break;
+        case CaretMove::End:
+            next = multiline ? paragraphEndAt(*s, caret) : s->size();
+            break;
+        case CaretMove::DocStart:
+            next = 0;
+            break;
+        case CaretMove::DocEnd:
+            next = s->size();
+            break;
+        case CaretMove::Up:
+            next = multiline ? verticalLineCaret(*s, caret, -1) : caret;
+            break;
+        case CaretMove::Down:
+            next = multiline ? verticalLineCaret(*s, caret, 1) : caret;
             break;
     }
-}
-bool Ui::insertFocused(const std::string& utf8) {
-    std::string* s = focusedInput();
-    if (!s)
-        return false;
-    s->append(utf8);
+    if (extendSelection) {
+        edit.caret = next;
+        edit.anchor = anchor;
+    } else {
+        edit.caret = edit.anchor = next;
+    }
     return true;
-}
-bool Ui::backspaceFocused() {
-    std::string* s = focusedInput();
-    if (!s || s->empty())
-        return false;
-    popUtf8(*s);
-    return true;
-}
-bool Ui::deleteFocused() {
-    return false;
 }
 
 // ============================ Widgets ============================
@@ -282,86 +905,164 @@ float btnWidth(Ui& ui, const std::string& label, bool small, bool icon) {
 void textField(Ui& ui, const std::string& id, Rect r, std::string& value, const std::string& placeholder,
                const Palette& t, bool mono, bool invalid, bool secure, bool revealed, bool enabled) {
     bool focused = ui.isFocus(id);
+    if (enabled) {
+        ui.bindInput(id, &value, false);
+        if (focused)
+            ui.syncInputState();
+    }
     Color border = invalid ? t.danger : focused ? t.focus : t.hairline;
     ui.g->fillRound(r, metrics::R_SM, t.input_bg);
     ui.g->strokeRound(r, metrics::R_SM, border, focused || invalid ? 1.5f : 1.0f);
-    std::string display = value;
-    if (secure && !revealed) {
-        // one bullet per UTF-8 codepoint
-        size_t n = 0;
-        for (unsigned char c : value)
-            if ((c & 0xC0) != 0x80)
-                ++n;
-        display.assign(n, '*');
-        // Use a nicer bullet in UTF-8.
-        display.clear();
-        for (size_t i = 0; i < n; ++i)
-            display += "\xE2\x80\xA2";
-    }
+    const bool masked = secure && !revealed;
+    // One bullet per UTF-8 codepoint for masked fields; otherwise the raw value.
+    std::string display = masked ? maskedBullets(countCodepointsBefore(value, value.size())) : value;
     const TextStyle& st = mono ? ts::MONO : ts::BODY;
     Color fg = enabled ? t.text : t.disabled;
-    float padX = 10.0f;
-    Rect inner(r.x + padX, r.y, r.w - 2 * padX, r.h);
-    if (display.empty()) {
+    const float padX = 10.0f;
+    Rect inner(r.x + padX, r.y, r.w - 2.0f * padX, r.h);
+    const float avail = std::max(0.0f, inner.w);
+
+    if (focused) {
+        // Map a pending click/drag to the nearest character boundary (using the scroll shown so far).
+        Ui::InputPointer ip;
+        if (ui.consumeInputPointer(id, ip)) {
+            float textX = inner.x - ui.inputScrollX;
+            size_t pressPos = nearestCaretFromX(*ui.g, value, st, masked, ip.pressX, textX);
+            size_t dragPos = nearestCaretFromX(*ui.g, value, st, masked, ip.x, textX);
+            if (ip.dragging)
+                ui.setInputCaretAnchor(dragPos, pressPos);
+            else
+                ui.setInputCaretAnchor(pressPos, pressPos);
+        }
+        size_t caret = ui.inputCaretPos();
+        size_t anchor = ui.inputAnchorPos();
+        float totalW = display.empty() ? 0.0f : ui.g->textWidth(display, st);
+        float caretPx = displayWidthBefore(*ui.g, value, st, masked, caret);
+        float maxScroll = std::max(0.0f, totalW - avail + 2.0f);
+        float s = ui.inputScrollX;
+        if (caretPx > s + avail - 2.0f)
+            s = caretPx - avail + 2.0f;
+        else if (caretPx < s)
+            s = caretPx;
+        s = std::clamp(s, 0.0f, maxScroll);
+        ui.inputScrollX = s;
+        ui.g->pushClip(Rect(inner.x - 1.0f, inner.y, inner.w + 2.0f, inner.h));
+        if (display.empty()) {
+            if (!placeholder.empty())
+                ui.g->drawText(Rect(inner.x, inner.y, inner.w, inner.h), placeholder, st, t.faint, HAlign::Left,
+                               VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        } else {
+            if (anchor != caret) {
+                size_t a = std::min(anchor, caret);
+                size_t b = std::max(anchor, caret);
+                float x0 = displayWidthBefore(*ui.g, value, st, masked, a) - s;
+                float x1 = displayWidthBefore(*ui.g, value, st, masked, b) - s;
+                ui.g->fillRect(Rect(inner.x + x0, r.cy() - 9.0f, std::max(0.0f, x1 - x0), 18.0f),
+                               t.accent.withA(0.32f));
+            }
+            ui.g->drawText(Rect(inner.x - s, inner.y, totalW + 4.0f, inner.h), display, st, fg, HAlign::Left,
+                           VAlign::Middle);
+        }
+        ui.g->fillRect(Rect(inner.x - s + caretPx, r.cy() - 9.0f, 1.5f, 18.0f), t.text);
+        ui.g->popClip();
+    } else if (display.empty()) {
         if (!placeholder.empty())
             ui.g->drawText(inner, placeholder, st, t.faint, HAlign::Left, VAlign::Middle,
                            (unsigned)TextFlags::Ellipsis);
     } else {
+        // Unfocused long text keeps showing the tail.
         float tw = ui.g->textWidth(display, st);
-        float avail = inner.w;
         float shift = tw > avail ? tw - avail : 0.0f;
-        ui.g->pushClip(Rect(inner.x - 1.0f, inner.y, inner.w + 1.0f, inner.h));
+        ui.g->pushClip(Rect(inner.x - 1.0f, inner.y, inner.w + 2.0f, inner.h));
         ui.g->drawText(Rect(inner.x - shift, inner.y, tw + 4.0f, inner.h), display, st, fg, HAlign::Left,
                        VAlign::Middle);
         ui.g->popClip();
     }
-    if (focused) {
-        std::string shown = display;
-        float tw = shown.empty() ? 0.0f : ui.g->textWidth(shown, st);
-        float avail = inner.w;
-        float cx = inner.x + std::min(tw, avail) + 1.0f;
-        ui.g->fillRect(Rect(cx, r.cy() - 9.0f, 1.5f, 18.0f), t.text);
-    }
-    if (enabled) {
-        ui.bindInput(id, &value);
+    if (enabled)
         ui.hit(id, r, true);
-    }
 }
 
 void textArea(Ui& ui, const std::string& id, Rect r, std::string& value, const std::string& placeholder,
               const Palette& t, bool mono, bool invalid, bool enabled) {
     bool focused = ui.isFocus(id);
+    if (enabled) {
+        ui.bindInput(id, &value, true);
+        if (focused)
+            ui.syncInputState();
+    }
     Color border = invalid ? t.danger : focused ? t.focus : t.hairline;
     ui.g->fillRound(r, metrics::R_SM, t.input_bg);
     ui.g->strokeRound(r, metrics::R_SM, border, focused || invalid ? 1.5f : 1.0f);
     const TextStyle& st = mono ? ts::MONO : ts::BODY;
     Rect inner(r.x + 10.0f, r.y + 8.0f, r.w - 20.0f, r.h - 16.0f);
+    std::vector<WrapLine> lines = wrapTextLines(*ui.g, value, st, inner.w);
+    if (focused) {
+        Ui::InputPointer ip;
+        if (ui.consumeInputPointer(id, ip)) {
+            size_t pressPos = textAreaOffsetAtPoint(*ui.g, value, lines, st, inner, ip.pressX, ip.pressY);
+            size_t dragPos = textAreaOffsetAtPoint(*ui.g, value, lines, st, inner, ip.x, ip.y);
+            if (ip.dragging)
+                ui.setInputCaretAnchor(dragPos, pressPos);
+            else
+                ui.setInputCaretAnchor(pressPos, pressPos);
+        }
+    }
+
+    ui.g->pushClip(inner);
     if (value.empty()) {
         if (!placeholder.empty())
             ui.g->drawText(inner, placeholder, st, t.faint, HAlign::Left, VAlign::Top, (unsigned)TextFlags::Wrap);
     } else {
-        ui.g->drawText(inner, value, st, enabled ? t.text : t.disabled, HAlign::Left, VAlign::Top,
-                       (unsigned)TextFlags::Wrap);
+        Color fg = enabled ? t.text : t.disabled;
+        if (focused) {
+            size_t caret = ui.inputCaretPos();
+            size_t anchor = ui.inputAnchorPos();
+            if (anchor != caret) {
+                size_t selMin = std::min(anchor, caret), selMax = std::max(anchor, caret);
+                Color hi = t.accent.withA(0.32f);
+                for (size_t i = 0; i < lines.size(); ++i) {
+                    const WrapLine& ln = lines[i];
+                    float lineTop = inner.y + (float)i * st.lh;
+                    size_t a = std::max(selMin, ln.start);
+                    size_t b = std::min(selMax, ln.end);
+                    if (a < b) {
+                        float x0 = ui.g->textWidth(value.substr(ln.start, a - ln.start), st);
+                        float x1 = ui.g->textWidth(value.substr(ln.start, b - ln.start), st);
+                        ui.g->fillRect(
+                            Rect(inner.x + x0, lineTop + 1.0f, std::max(1.0f, x1 - x0), std::max(4.0f, st.lh - 2.0f)),
+                            hi);
+                    }
+                    // Selected newline at the end of a logical line: small marker past the last glyph.
+                    if (ln.end < value.size() && value[ln.end] == '\n' && selMin <= ln.end && selMax > ln.end) {
+                        float xe = ui.g->textWidth(value.substr(ln.start, ln.end - ln.start), st);
+                        ui.g->fillRect(Rect(inner.x + xe, lineTop + 1.0f, 5.0f, std::max(4.0f, st.lh - 2.0f)), hi);
+                    }
+                }
+            }
+        }
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const WrapLine& ln = lines[i];
+            if (ln.end > ln.start)
+                ui.g->drawTextAt(inner.x, inner.y + (float)i * st.lh, value.substr(ln.start, ln.end - ln.start), st,
+                                 fg);
+        }
     }
-    if (focused && !value.empty()) {
-        // caret after the last line
-        auto tm = ui.g->measureText(value, st, inner.w, (unsigned)TextFlags::Wrap);
-        ui.g->fillRect(
-            Rect(inner.x +
-                     (tm.lines ? std::min(inner.w - 2.0f,
-                                          ui.g->textWidth(value.substr(value.find_last_of('\n') == std::string::npos
-                                                                           ? 0
-                                                                           : value.find_last_of('\n') + 1),
-                                                          st))
-                               : 0.0f) +
-                     1.0f,
-                 inner.y + std::max(0, tm.lines - 1) * st.lh + 2.0f, 1.5f, 16.0f),
-            t.text);
+    if (focused) {
+        size_t caret = ui.inputCaretPos();
+        int li = 0;
+        for (int i = 0; i < (int)lines.size(); ++i) {
+            if (caret >= lines[(size_t)i].start && caret <= lines[(size_t)i].end)
+                li = i;
+        }
+        const WrapLine& cl = lines[(size_t)li];
+        size_t cpos = std::clamp(caret, cl.start, cl.end);
+        float cx = cpos > cl.start ? ui.g->textWidth(value.substr(cl.start, cpos - cl.start), st) : 0.0f;
+        float cy = inner.y + (float)li * st.lh + 2.0f;
+        ui.g->fillRect(Rect(inner.x + cx, cy, 1.5f, std::max(8.0f, st.lh - 4.0f)), t.text);
     }
-    if (enabled) {
-        ui.bindInput(id, &value);
+    ui.g->popClip();
+    if (enabled)
         ui.hit(id, r, true);
-    }
 }
 
 float chipWidth(Ui& ui, const std::string& label) {

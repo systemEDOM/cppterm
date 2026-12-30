@@ -370,30 +370,80 @@ struct CanvasController {
 
         // Clipboard / editing shortcuts for focused text inputs.
         if (ui->focusedInput()) {
-            if (cmd && key == Qt::Key_V) {
-                std::string clip = platform::clipboardRead();
-                if (!clip.empty())
-                    ui->insertFocused(clip);
-                afterUserAction();
-                return;
+            const bool editKey = !alt || altGr;
+            if (cmd) {
+                if (key == Qt::Key_V) {
+                    std::string clip = platform::clipboardRead();
+                    if (!clip.empty()) {
+                        ui->insertFocused(clip);
+                        afterUserAction();
+                    }
+                    return;
+                }
+                if (key == Qt::Key_C) {
+                    std::string sel = ui->selectedFocusedText();
+                    if (!sel.empty()) {
+                        platform::clipboardWrite(sel);
+                        afterUserAction();
+                    }
+                    return;
+                }
+                if (key == Qt::Key_X) {
+                    std::string sel = ui->selectedFocusedText();
+                    if (!sel.empty()) {
+                        platform::clipboardWrite(sel);
+                        ui->deleteFocusedSelection();
+                        afterUserAction();
+                    }
+                    return;
+                }
+                if (key == Qt::Key_A) {
+                    ui->selectAllFocused();
+                    afterUserAction();
+                    return;
+                }
+                if (key == Qt::Key_Z || key == Qt::Key_Y)
+                    return;  // no undo stack; swallow instead of typing control chars
             }
-            if (cmd &&
-                (key == Qt::Key_C || key == Qt::Key_X || key == Qt::Key_A || key == Qt::Key_Z || key == Qt::Key_Y)) {
-                return;  // no text selection model in these small fields; swallow instead of typing control chars
-            }
-            if (!cmd && !alt && (key == Qt::Key_Backspace)) {
-                ui->backspaceFocused();
-                afterUserAction();
-                return;
-            }
-            if (!cmd && !alt && (key == Qt::Key_Delete)) {
-                ui->deleteFocused();
-                afterUserAction();
-                return;
+            if (editKey) {
+                bool handled = false;
+                bool changed = false;
+                if (key == Qt::Key_Left) {
+                    handled = true;
+                    changed = ui->moveFocusedCaret(ctrl ? CaretMove::WordLeft : CaretMove::Left, shift);
+                } else if (key == Qt::Key_Right) {
+                    handled = true;
+                    changed = ui->moveFocusedCaret(ctrl ? CaretMove::WordRight : CaretMove::Right, shift);
+                } else if (key == Qt::Key_Home) {
+                    handled = true;
+                    CaretMove mv = (ctrl && ui->focusedInputIsMultiline()) ? CaretMove::DocStart : CaretMove::Home;
+                    changed = ui->moveFocusedCaret(mv, shift);
+                } else if (key == Qt::Key_End) {
+                    handled = true;
+                    CaretMove mv = (ctrl && ui->focusedInputIsMultiline()) ? CaretMove::DocEnd : CaretMove::End;
+                    changed = ui->moveFocusedCaret(mv, shift);
+                } else if (key == Qt::Key_Up || key == Qt::Key_Down) {
+                    // Single-line inputs leave Up/Down alone (palette result navigation still needs them).
+                    if (ui->focusedInputIsMultiline()) {
+                        handled = true;
+                        changed = ui->moveFocusedCaret(key == Qt::Key_Up ? CaretMove::Up : CaretMove::Down, shift);
+                    }
+                } else if (key == Qt::Key_Backspace) {
+                    handled = true;
+                    changed = ctrl ? ui->deleteWordBackFocused() : ui->backspaceFocused();
+                } else if (key == Qt::Key_Delete) {
+                    handled = true;
+                    changed = ctrl ? ui->deleteWordForwardFocused() : ui->deleteFocused();
+                }
+                if (handled) {
+                    if (changed)
+                        afterUserAction();
+                    return;
+                }
             }
         }
 
-        if (printable && !cmd && !alt) {
+        if (printable && !cmd && (!alt || altGr)) {
             QByteArray u8 = text.toUtf8();
             std::string s(u8.data(), (size_t)u8.size());
             if (ui->focusedInput())

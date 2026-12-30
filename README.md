@@ -52,7 +52,7 @@ CppTerm as **one file**, run:
 
 ```powershell
 .\scripts\pack_single_exe.ps1
-# -> dist\CppTerm-0.2.5-x64.exe  (single self-contained launcher)
+# -> dist\CppTerm-0.2.6-x64.exe  (single self-contained launcher)
 ```
 
 The single exe embeds the whole deployed Qt runtime (51 files / 87.57 MiB raw) compressed with
@@ -451,7 +451,7 @@ docs/                    ARCHITECTURE.md, PARITY.md, UPDATER.md, COMPARISON-BLOO
 tests/                   core_test.cpp, key_import_test.cpp, live_flow_test.cpp, qt_ui_test.cpp, ssh_probe.cpp
 tools/                   sfx_stub.cpp/.rc + sfx_pack.cpp (LZMA single-file launcher + packer)
 scripts/                 build-qt, test_qt, bench_qt, pack_single_exe, package-linux.sh, package-macos.sh, sign-release.mjs, format
-dist/                    CppTerm-0.2.5-x64.exe (single-file Windows distribution)
+dist/                    CppTerm-0.2.6-x64.exe (single-file Windows distribution)
 ```
 
 ## License

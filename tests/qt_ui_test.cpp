@@ -74,6 +74,14 @@ static bool hasHit(Ui& ui, const std::string& id) {
     return centerOf(ui, id) != QPoint(-1, -1);
 }
 
+static Rect rectOfHit(Ui& ui, const std::string& id) {
+    for (auto it = ui.hits.rbegin(); it != ui.hits.rend(); ++it) {
+        if (it->id == id)
+            return it->rect;
+    }
+    return Rect(-1, -1, 0, 0);
+}
+
 static int diffPixels(const QImage& a, const QImage& b) {
     if (a.size() != b.size())
         return INT_MAX;
@@ -345,6 +353,135 @@ int main(int argc, char** argv) {
         check(st.tabs.size() >= tabsBefore && st.tabs.size() >= tabsMid && st.activeTab.has_value(),
               "Enter in palette activates a host session");
         check(ui.focus.empty(), "focus is cleared after running a palette item");
+
+        // ---- Palette search field: caret, selection, clipboard, word jumps ----
+        {
+            auto press = [&](Qt::Key k, Qt::KeyboardModifiers m = Qt::NoModifier) {
+                QTest::keyClick(canvas.get(), k, m);
+            };
+            press(Qt::Key_K, Qt::ControlModifier);
+            canvas->repaint();
+            check(st.overlay == Overlay::Palette && ui.focus == "palette-query" &&
+                      ui.focusedInput() == &st.palette.query && !ui.focusedInputIsMultiline(),
+                  "palette query field is focused and single-line");
+            check(st.palette.query.empty() && ui.inputCaretPos() == 0 && ui.inputAnchorPos() == 0,
+                  "palette query starts empty with caret at 0");
+
+            QTest::keyClicks(canvas.get(), "abcd");
+            check(st.palette.query == "abcd" && ui.inputCaretPos() == 4 && ui.inputAnchorPos() == 4,
+                  "typing appends at the caret in the palette field");
+            press(Qt::Key_Left);
+            press(Qt::Key_Left);
+            check(ui.inputCaretPos() == 2 && ui.inputAnchorPos() == 2, "Left arrow moves the caret by codepoint");
+            QTest::keyClicks(canvas.get(), "X");
+            check(st.palette.query == "abXcd" && ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3,
+                  "typing inserts at the caret position");
+            press(Qt::Key_Home);
+            QTest::keyClicks(canvas.get(), "Y");
+            check(st.palette.query == "YabXcd" && ui.inputCaretPos() == 1 && ui.inputAnchorPos() == 1,
+                  "Home moves to the start of the palette field");
+            press(Qt::Key_End);
+            press(Qt::Key_Backspace);
+            check(st.palette.query == "YabXc" && ui.inputCaretPos() == 5 && ui.inputAnchorPos() == 5,
+                  "End + Backspace deletes the last character");
+            press(Qt::Key_Left, Qt::ShiftModifier);
+            press(Qt::Key_Left, Qt::ShiftModifier);
+            check(ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 5 && ui.selectedFocusedText() == "Xc",
+                  "Shift+Left extends a selection backward");
+            QTest::keyClicks(canvas.get(), "Z");
+            check(st.palette.query == "YabZ" && ui.inputCaretPos() == 4 && ui.inputAnchorPos() == 4,
+                  "typing replaces the selected text");
+            press(Qt::Key_A, Qt::ControlModifier);
+            check(ui.inputAnchorPos() == 0 && ui.inputCaretPos() == st.palette.query.size() &&
+                      ui.selectedFocusedText() == "YabZ",
+                  "Ctrl+A selects the whole query");
+            QTest::keyClicks(canvas.get(), "Q");
+            check(st.palette.query == "Q" && ui.inputCaretPos() == 1 && ui.inputAnchorPos() == 1,
+                  "typing replaces the whole selection");
+
+            // Clipboard: copy, cut, paste and paste-over-selection.
+            press(Qt::Key_A, Qt::ControlModifier);
+            press(Qt::Key_C, Qt::ControlModifier);
+            check(QApplication::clipboard()->text() == QStringLiteral("Q") && st.palette.query == "Q",
+                  "Ctrl+C copies the selected query text without changing it");
+            press(Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClicks(canvas.get(), "alpha beta");
+            check(st.palette.query == "alpha beta" && ui.inputCaretPos() == 10 && ui.inputAnchorPos() == 10,
+                  "query can be retyped after selecting all");
+            press(Qt::Key_A, Qt::ControlModifier);
+            press(Qt::Key_X, Qt::ControlModifier);
+            check(QApplication::clipboard()->text() == QStringLiteral("alpha beta") && st.palette.query.empty() &&
+                      ui.inputCaretPos() == 0 && ui.inputAnchorPos() == 0,
+                  "Ctrl+X copies the selection and removes it");
+            press(Qt::Key_V, Qt::ControlModifier);
+            check(st.palette.query == "alpha beta" && ui.inputCaretPos() == 10 && ui.inputAnchorPos() == 10,
+                  "Ctrl+V pastes at the caret after a cut");
+            press(Qt::Key_Left, Qt::ControlModifier);
+            check(ui.inputCaretPos() == 6 && ui.inputAnchorPos() == 6, "Ctrl+Left jumps to the start of the word");
+            press(Qt::Key_Left, Qt::ControlModifier);
+            check(ui.inputCaretPos() == 0 && ui.inputAnchorPos() == 0, "Ctrl+Left again jumps to the previous word");
+            press(Qt::Key_Right, Qt::ControlModifier);
+            check(ui.inputCaretPos() == 6 && ui.inputAnchorPos() == 6, "Ctrl+Right jumps to the next word");
+            press(Qt::Key_Right, Qt::ControlModifier);
+            check(ui.inputCaretPos() == 10 && ui.inputAnchorPos() == 10, "Ctrl+Right again reaches the end");
+            press(Qt::Key_Left, Qt::ControlModifier);
+            press(Qt::Key_End, Qt::ShiftModifier);
+            check(ui.inputAnchorPos() == 6 && ui.inputCaretPos() == 10 && ui.selectedFocusedText() == "beta",
+                  "Shift+End selects to the end of the query");
+            QApplication::clipboard()->setText("XYZ");
+            QTest::qWait(10);
+            press(Qt::Key_V, Qt::ControlModifier);
+            check(st.palette.query == "alpha XYZ" && ui.inputCaretPos() == 9 && ui.inputAnchorPos() == 9,
+                  "Ctrl+V replaces the selection with the clipboard text");
+
+            // Word deletion.
+            press(Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClicks(canvas.get(), "one two three");
+            press(Qt::Key_Backspace, Qt::ControlModifier);
+            check(st.palette.query == "one two " && ui.inputCaretPos() == 8 && ui.inputAnchorPos() == 8,
+                  "Ctrl+Backspace deletes the previous word");
+            press(Qt::Key_Backspace, Qt::ControlModifier);
+            check(st.palette.query == "one " && ui.inputCaretPos() == 4 && ui.inputAnchorPos() == 4,
+                  "Ctrl+Backspace again deletes the previous word and space");
+            press(Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClicks(canvas.get(), "one two three");
+            press(Qt::Key_Home);
+            press(Qt::Key_Delete, Qt::ControlModifier);
+            check(st.palette.query == "two three" && ui.inputCaretPos() == 0 && ui.inputAnchorPos() == 0,
+                  "Ctrl+Delete deletes the next word");
+            press(Qt::Key_Delete, Qt::ControlModifier);
+            check(st.palette.query == "three" && ui.inputCaretPos() == 0 && ui.inputAnchorPos() == 0,
+                  "Ctrl+Delete again deletes the next word and space");
+
+            // Delete in the middle, and swallowed undo/redo.
+            press(Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClicks(canvas.get(), "abc");
+            press(Qt::Key_Home);
+            press(Qt::Key_Right);
+            press(Qt::Key_Delete);
+            check(st.palette.query == "ac" && ui.inputCaretPos() == 1 && ui.inputAnchorPos() == 1,
+                  "Delete removes the character at the caret");
+            press(Qt::Key_Z, Qt::ControlModifier);
+            press(Qt::Key_Y, Qt::ControlModifier);
+            check(st.palette.query == "ac", "Ctrl+Z / Ctrl+Y are swallowed without typing control characters");
+
+            // Single-line Up/Down must still navigate palette results.
+            press(Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClicks(canvas.get(), "prod");
+            canvas->repaint();
+            check(st.palette.selected == 0 && st.palette.query == "prod",
+                  "editing the query resets the palette highlight");
+            press(Qt::Key_Down);
+            check(st.palette.selected == 1 && st.palette.query == "prod" && ui.inputCaretPos() == 4,
+                  "Down still moves the palette highlight while the query field is focused");
+            press(Qt::Key_Up);
+            check(st.palette.selected == 0 && ui.inputCaretPos() == 4,
+                  "Up still moves the palette highlight while the query field is focused");
+
+            press(Qt::Key_Escape);
+            QTest::qWait(20);
+            check(st.overlay == Overlay::None, "Escape closes the palette after the editing tests");
+        }
 
         // ---- Toast entrance animation ----
         QTest::qWait(100);
@@ -1095,6 +1232,278 @@ int main(int argc, char** argv) {
             st.dispatch("overlay:close");
             canvas->repaint();
             check(st.overlay == Overlay::None, "keychain closes cleanly after the import test");
+        }
+
+        // ---- Keychain import form: click places the caret inside a textField ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        {
+            st.dispatch("tool-keys");
+            canvas->repaint();
+            check(st.overlay == Overlay::Keychain, "keychain overlay opens for the caret click test");
+            QPoint importTab = centerOf(ui, "key-form:import");
+            check(importTab != QPoint(-1, -1), "keychain Import key tab is present for the caret click test");
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, importTab);
+            QTest::qWait(20);
+            canvas->repaint();
+            check(st.keychain.form == KeyForm::Import, "keychain import form opens for the caret click test");
+            st.keychain.name = "abcd";
+            ui.scrollOffsets["keychain-detail"] = 10000.0f;
+            canvas->repaint();
+            Rect nameR = rectOfHit(ui, "keychain:name");
+            check(nameR.w > 0, "keychain name field is visible in the scrolled import form");
+            float xAfterAb = nameR.x + 10.0f + gfx.textWidth("ab", ts::BODY);
+            QPoint clickPos((int)std::lround(xAfterAb), (int)std::lround(nameR.y + nameR.h * 0.5f));
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, clickPos);
+            QTest::qWait(20);
+            canvas->repaint();
+            check(ui.focus == "keychain:name" && ui.inputCaretPos() == 2 && ui.inputAnchorPos() == 2,
+                  "clicking a text field places the caret at the nearest character boundary");
+            QTest::keyClicks(canvas.get(), "X");
+            check(st.keychain.name == "abXcd" && ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3,
+                  "typing after a click inserts at the clicked position (not appended)");
+
+            // Drag-select inside the field, then replace the selection.
+            canvas->repaint();
+            nameR = rectOfHit(ui, "keychain:name");
+            float xStart = nameR.x + 10.0f;
+            float xEnd = nameR.x + 10.0f + gfx.textWidth("abXcd", ts::BODY);
+            int cy = (int)std::lround(nameR.y + nameR.h * 0.5f);
+            movePtr(QPoint((int)std::lround(xStart), cy));
+            pressPtr(QPoint((int)std::lround(xStart), cy));
+            movePtr(QPoint((int)std::lround(xEnd), cy));
+            releasePtr(QPoint((int)std::lround(xEnd), cy));
+            QTest::qWait(10);
+            canvas->repaint();
+            check(ui.selectedFocusedText() == "abXcd", "dragging across a text field selects the dragged range");
+            QTest::keyClicks(canvas.get(), "Z");
+            check(st.keychain.name == "Z" && ui.inputCaretPos() == 1 && ui.inputAnchorPos() == 1,
+                  "typing replaces the dragged selection");
+
+            // Drag selection with a paint between press and drag: the anchor must stay at the press.
+            st.keychain.name = "abcdef";
+            canvas->repaint();
+            nameR = rectOfHit(ui, "keychain:name");
+            xStart = nameR.x + 10.0f + gfx.textWidth("ab", ts::BODY);
+            xEnd = nameR.x + 10.0f + gfx.textWidth("abcdef", ts::BODY);
+            cy = (int)std::lround(nameR.y + nameR.h * 0.5f);
+            QPoint pressPt((int)std::lround(xStart), cy);
+            QPoint dragPt((int)std::lround(xEnd), cy);
+            movePtr(pressPt);
+            pressPtr(pressPt);
+            canvas->repaint();  // a paint between press and drag consumes the click pointer
+            check(ui.inputCaretPos() == 2 && ui.inputAnchorPos() == 2,
+                  "press paint places the caret at the pressed position");
+            movePtr(dragPt);
+            canvas->repaint();  // drag update after a paint still anchors at the press point
+            check(ui.inputAnchorPos() == 2 && ui.inputCaretPos() == 6 && ui.selectedFocusedText() == "cdef",
+                  "drag selection keeps the original press anchor across a paint");
+            releasePtr(dragPt);
+            QTest::qWait(10);
+            canvas->repaint();
+            check(ui.inputAnchorPos() == 2 && ui.inputCaretPos() == 6,
+                  "selection anchor and caret persist after releasing the drag");
+            QTest::keyClicks(canvas.get(), "W");
+            check(st.keychain.name == "abW" && ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3,
+                  "typing replaces the selection after a drag with an intermediate paint");
+            ui.scrollOffsets["keychain-detail"] = 0.0f;
+            st.dispatch("overlay:close");
+            canvas->repaint();
+            check(st.overlay == Overlay::None, "keychain closes after the text field caret test");
+        }
+
+        // ---- Masked secure field: arrows/selection/click map to the underlying value ----
+        st.applyScene("locked");
+        canvas->repaint();
+        {
+            Rect pwR = rectOfHit(ui, "locked-password");
+            check(pwR.w > 0 && st.mode == AppMode::Locked, "locked scene shows the masked password field");
+            QPoint pwCenter((int)std::lround(pwR.cx()), (int)std::lround(pwR.cy()));
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, pwCenter);
+            QTest::qWait(20);
+            canvas->repaint();
+            check(ui.focus == "locked-password" && st.locked.password.empty(),
+                  "clicking the password field focuses it");
+            QTest::keyClicks(canvas.get(), "abcd");
+            check(st.locked.password == "abcd" && ui.inputCaretPos() == 4 && ui.inputAnchorPos() == 4,
+                  "typing fills the masked password field");
+            QTest::keyClick(canvas.get(), Qt::Key_Left);
+            check(ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3, "Left moves the masked field caret");
+            QTest::keyClick(canvas.get(), Qt::Key_Left, Qt::ShiftModifier);
+            check(ui.inputCaretPos() == 2 && ui.inputAnchorPos() == 3 && ui.selectedFocusedText() == "c",
+                  "Shift+Left selects a character in the masked field");
+            QTest::keyClicks(canvas.get(), "Z");
+            check(st.locked.password == "abZd" && ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3,
+                  "typing replaces the selection in the masked field");
+            canvas->repaint();
+            pwR = rectOfHit(ui, "locked-password");
+            float bulletW = gfx.textWidth("\xE2\x80\xA2", ts::BODY);
+            QPoint clickAfter2((int)std::lround(pwR.x + 10.0f + 2.0f * bulletW), (int)std::lround(pwR.cy()));
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, clickAfter2);
+            QTest::qWait(20);
+            canvas->repaint();
+            check(ui.inputCaretPos() == 2 && ui.inputAnchorPos() == 2,
+                  "clicking a masked field places the caret by bullet position");
+            QTest::keyClicks(canvas.get(), "Q");
+            check(st.locked.password == "abQZd" && ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3,
+                  "typing in the masked field inserts at the clicked position");
+            st.locked.password = "\xC3\xA9"
+                                 "a";
+            canvas->repaint();
+            QTest::keyClick(canvas.get(), Qt::Key_Home);
+            QTest::keyClick(canvas.get(), Qt::Key_Delete);
+            check(st.locked.password == "a" && ui.inputCaretPos() == 0 && ui.inputAnchorPos() == 0,
+                  "Delete removes a whole UTF-8 codepoint in the masked field");
+        }
+        st.applyScene("workspace");
+        canvas->repaint();
+
+        // ---- Multiline textArea: Home/End/Up/Down, selection and newline normalization ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        {
+            st.dispatch("tool-snippets");
+            canvas->repaint();
+            check(st.overlay == Overlay::Snippets && hasHit(ui, "snippets:command"),
+                  "snippets overlay exposes the multiline command field");
+            st.snippet.command = "alpha\nbeta\ngamma";
+            canvas->repaint();
+            Rect cmdR = rectOfHit(ui, "snippets:command");
+            QPoint cmdClick((int)std::lround(cmdR.cx()), (int)std::lround(cmdR.cy()));
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, cmdClick);
+            QTest::qWait(20);
+            canvas->repaint();
+            check(ui.focus == "snippets:command" && ui.focusedInput() == &st.snippet.command &&
+                      ui.focusedInputIsMultiline(),
+                  "clicking the command textArea focuses a multiline input");
+            QTest::keyClick(canvas.get(), Qt::Key_Home, Qt::ControlModifier);
+            check(ui.inputCaretPos() == 0 && ui.inputAnchorPos() == 0, "Ctrl+Home jumps to the document start");
+            QTest::keyClick(canvas.get(), Qt::Key_End);
+            check(ui.inputCaretPos() == 5 && ui.inputAnchorPos() == 5, "End jumps to the logical line end");
+            QTest::keyClick(canvas.get(), Qt::Key_Down);
+            check(ui.inputCaretPos() == 10 && ui.inputAnchorPos() == 10,
+                  "Down moves to the next logical line, clamping the column");
+            QTest::keyClick(canvas.get(), Qt::Key_Home);
+            check(ui.inputCaretPos() == 6 && ui.inputAnchorPos() == 6, "Home jumps to the logical line start");
+            QTest::keyClicks(canvas.get(), "X");
+            check(st.snippet.command == "alpha\nXbeta\ngamma" && ui.inputCaretPos() == 7 && ui.inputAnchorPos() == 7,
+                  "typing inserts in the middle of a multiline value");
+            QTest::keyClick(canvas.get(), Qt::Key_End, Qt::ShiftModifier);
+            check(ui.inputCaretPos() == 11 && ui.inputAnchorPos() == 7 && ui.selectedFocusedText() == "beta",
+                  "Shift+End selects to the logical line end in a textArea");
+            QTest::keyClicks(canvas.get(), "Y");
+            check(st.snippet.command == "alpha\nXY\ngamma" && ui.inputCaretPos() == 8 && ui.inputAnchorPos() == 8,
+                  "typing replaces the multiline selection");
+            QTest::keyClick(canvas.get(), Qt::Key_Up);
+            check(ui.inputCaretPos() == 2 && ui.inputAnchorPos() == 2,
+                  "Up moves to the previous logical line keeping the column");
+            QTest::keyClicks(canvas.get(), "?");
+            check(st.snippet.command == "al?pha\nXY\ngamma" && ui.inputCaretPos() == 3,
+                  "typing after Up inserts on the previous line");
+            QTest::keyClick(canvas.get(), Qt::Key_End, Qt::ControlModifier);
+            check(ui.inputCaretPos() == st.snippet.command.size(), "Ctrl+End jumps to the document end");
+            QTest::keyClick(canvas.get(), Qt::Key_Home, Qt::ControlModifier);
+            check(ui.inputCaretPos() == 0, "Ctrl+Home returns to the document start");
+
+            // Paste normalizes CRLF/CR to '\n' and replaces the selection.
+            QApplication::clipboard()->setText("p\r\nq");
+            QTest::keyClick(canvas.get(), Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClick(canvas.get(), Qt::Key_V, Qt::ControlModifier);
+            check(st.snippet.command == "p\nq" && ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3,
+                  "multiline paste replaces the selection and normalizes CRLF to LF");
+            QTest::keyClick(canvas.get(), Qt::Key_Home, Qt::ControlModifier);
+            QTest::keyClick(canvas.get(), Qt::Key_End);
+            check(ui.inputCaretPos() == 1 && ui.inputAnchorPos() == 1, "End stays on the first logical line");
+            QTest::keyClick(canvas.get(), Qt::Key_Down);
+            check(ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3, "Down clamps to the second line length");
+            QTest::keyClick(canvas.get(), Qt::Key_Up);
+            check(ui.inputCaretPos() == 1 && ui.inputAnchorPos() == 1, "Up restores the original column when possible");
+
+            // Single-line fields strip newlines from pasted text.
+            st.snippet.name.clear();
+            canvas->repaint();
+            Rect nameR = rectOfHit(ui, "snippets:name");
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier,
+                              QPoint((int)std::lround(nameR.cx()), (int)std::lround(nameR.cy())));
+            QTest::qWait(20);
+            canvas->repaint();
+            check(ui.focus == "snippets:name" && !ui.focusedInputIsMultiline(),
+                  "single-line snippet name field is focused");
+            QApplication::clipboard()->setText("x\r\ny\nz");
+            QTest::keyClick(canvas.get(), Qt::Key_V, Qt::ControlModifier);
+            check(st.snippet.name == "xyz" && ui.inputCaretPos() == 3 && ui.inputAnchorPos() == 3,
+                  "single-line paste strips newlines");
+            QTest::keyClick(canvas.get(), Qt::Key_Escape);
+            QTest::qWait(20);
+            check(st.overlay == Overlay::None, "Escape closes the snippets overlay after textArea tests");
+        }
+
+        // ---- Keychain empty-state scroll regression: scrolling down moves the form up ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        {
+            st.data.keys.clear();
+            ui.scrollOffsets.erase("keychain-empty");
+            ui.scrollOffsets.erase("keychain-detail");
+            st.openKeychain("tool-keys");
+            canvas->repaint();
+            check(st.overlay == Overlay::Keychain && st.data.keys.empty() && !st.keychain.selected,
+                  "empty keychain can be opened for the scroll regression test");
+            st.dispatch("key-form:import");
+            canvas->repaint();
+            check(st.keychain.form == KeyForm::Import, "empty keychain opens the import form");
+            KeyImportCandidate cand;
+            cand.path = "C:/fake/ssh/id_scroll_test";
+            cand.name = "id_scroll_test";
+            cand.key_type = "ssh-ed25519";
+            cand.fingerprint_sha256 = "SHA256:scrollRegression000000000000000000000000000000000";
+            cand.encrypted = true;
+            cand.already_imported = false;
+            st.keychain.importCandidates = {cand};
+            st.keychain.importPath = cand.path;
+            st.keychain.importKeyType = cand.key_type;
+            st.keychain.importFingerprint = cand.fingerprint_sha256;
+            st.keychain.importPublicKey =
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIScrollRegressionPublicKeyPlaceholder0000000000000000";
+            st.keychain.importEncrypted = true;
+            st.keychain.name = "id_scroll_test";
+            canvas->repaint();
+            const char* watchIds[] = {"key-form:pick-file", "key-import-pick:0", "keychain:name", "keychain:passphrase",
+                                      "keychain:submit-form"};
+            std::vector<std::pair<std::string, float>> before;
+            for (const char* id : watchIds) {
+                Rect r = rectOfHit(ui, id);
+                before.emplace_back(id, r.w > 0 ? r.y : -10000.0f);
+            }
+            ui.scrollOffsets["keychain-empty"] = 10000.0f;
+            canvas->repaint();
+            Rect dlg = rectOfHit(ui, "keychain:dialog");
+            Rect submitR = rectOfHit(ui, "keychain:submit-form");
+            Rect nameR = rectOfHit(ui, "keychain:name");
+            Rect passR = rectOfHit(ui, "keychain:passphrase");
+            check(dlg.w > 0 && submitR.w > 0 && nameR.w > 0 && passR.w > 0,
+                  "scrolled empty keychain form exposes name, passphrase and submit hits");
+            auto inDialog = [&](const Rect& r) {
+                return r.w > 0 && r.y >= dlg.y - 0.5f && r.b() <= dlg.b() + 0.5f;
+            };
+            check(inDialog(submitR) && inDialog(nameR) && inDialog(passR),
+                  "scrolled import form hits stay inside the dialog viewport");
+            bool movedUp = false, compared = false;
+            for (size_t i = 0; i < before.size(); ++i) {
+                Rect now = rectOfHit(ui, before[i].first);
+                if (before[i].second > -9999.0f && now.w > 0) {
+                    compared = true;
+                    std::printf("info scroll key=%s before=%.1f after=%.1f\n", before[i].first.c_str(),
+                                before[i].second, now.y);
+                    if (now.y < before[i].second - 1.0f)
+                        movedUp = true;
+                }
+            }
+            check(compared && movedUp, "scrolling down moved the import form content up");
+            ui.scrollOffsets["keychain-empty"] = 0.0f;
+            st.dispatch("overlay:close");
+            canvas->repaint();
+            check(st.overlay == Overlay::None, "empty keychain closes after the scroll regression test");
         }
     } else {
         // GPU-backed canvas: verify a real GL context renders the UI and reacts to input/animation.

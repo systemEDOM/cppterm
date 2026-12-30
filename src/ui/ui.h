@@ -3,6 +3,7 @@
 #include "platform/gfx.h"
 #include "ui/icons.h"
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <string>
 #include <functional>
@@ -14,6 +15,8 @@ enum class BadgeTone { Neutral, Accent, Success, Danger, Info };
 enum class NoteTone { Info, Warning, Danger, Success };
 // Cursor shape the Qt canvas shows while hovering a hit (focusable hits default to the I-beam).
 enum class UiCursor { Default, ResizeH };
+// Logical caret movement for text inputs.
+enum class CaretMove { Left, Right, WordLeft, WordRight, Home, End, DocStart, DocEnd, Up, Down };
 
 struct Hit {
     std::string id;
@@ -66,14 +69,56 @@ public:
 
     // Text input bindings for the focused field.
     void clearBindings();
-    void bindInput(const std::string& id, std::string* value);
+    void bindInput(const std::string& id, std::string* value, bool multiline = false);
     std::string* focusedInput() const;
+    bool focusedInputIsMultiline() const;
     bool insertFocused(const std::string& utf8);
     bool backspaceFocused();
     bool deleteFocused();
+    bool deleteWordBackFocused();
+    bool deleteWordForwardFocused();
+    bool moveFocusedCaret(CaretMove move, bool extendSelection);
+    bool selectAllFocused();
+    std::string selectedFocusedText() const;
+    bool deleteFocusedSelection();
+    size_t inputCaretPos() const;
+    size_t inputAnchorPos() const;
+    void syncInputState();
+    // Snap caret/anchor into the focused value (used by text widgets when mapping a click/drag).
+    void setInputCaretAnchor(size_t caret, size_t anchor);
+    // Pending pointer press/drag on a focused input, consumed during paint by textField/textArea.
+    struct InputPointer {
+        std::string id;
+        float pressX = 0, pressY = 0;
+        float x = 0, y = 0;
+        bool dragging = false;
+    };
+    InputPointer inputPointer;
+    bool consumeInputPointer(const std::string& id, InputPointer& out);
+    // Horizontal scroll offset for the focused single-line input (kept across frames).
+    float inputScrollX = 0.0f;
 
 private:
-    std::unordered_map<std::string, std::string*> bindings;
+    struct BoundInput {
+        std::string* value = nullptr;
+        bool multiline = false;
+    };
+    struct InputEdit {
+        std::string id;
+        std::string* value = nullptr;
+        size_t caret = 0;
+        size_t anchor = 0;
+        bool multiline = false;
+        std::string snapshot;  // last value this state was synced/edited against
+    };
+    std::unordered_map<std::string, BoundInput> bindings;
+    std::unordered_set<std::string> bindingsTouched;
+    InputEdit edit;
+    // Press position retained across frames so drag selection keeps its original anchor even
+    // when a paint consumes inputPointer between mouseDown and the first drag move.
+    std::string inputPressId;
+    float inputPressX = 0.0f;
+    float inputPressY = 0.0f;
 };
 
 // ---- shared widgets (all coordinates logical px) ----

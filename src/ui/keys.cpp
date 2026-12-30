@@ -640,7 +640,7 @@ void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
         float contentH = std::max(rightVp.h, stackH + 32.0f);
         size_t rightHitsStart = ui.hits.size();
         float off = ui.scrollBegin("keychain-empty", rightVp, contentH);
-        float y = rightVp.y + off + (contentH - stackH) * 0.5f;
+        float y = rightVp.y - off + (contentH - stackH) * 0.5f;
         float midX = rightVp.x + rightVp.w * 0.5f;
         drawIcon(g, Icon::Key, Rect(midX - 13.0f, y, 26.0f, 26.0f), t.muted);
         y += 26.0f + 8.0f;

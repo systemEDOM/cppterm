@@ -8,6 +8,7 @@
 #include "ui/screen_helpers.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -460,6 +461,28 @@ void drawFooter(Gfx& g, const Palette& t, Rect footer, int count) {
     }
 }
 
+// Nearest caret boundary (UTF-8 byte offset) in the single-line palette query for a click at clickX.
+size_t paletteCaretFromX(Gfx& g, const std::string& s, float clickX, float textX) {
+    if (s.empty())
+        return 0;
+    size_t best = 0;
+    float bestDist = std::fabs(clickX - textX);
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t nx = pos + 1;
+        while (nx < s.size() && ((unsigned char)s[nx] & 0xC0) == 0x80)
+            ++nx;
+        float w = g.textWidth(s.substr(0, nx), SEARCH_STYLE);
+        float d = std::fabs(clickX - (textX + w));
+        if (d < bestDist) {
+            bestDist = d;
+            best = nx;
+        }
+        pos = nx;
+    }
+    return best;
+}
+
 }  // namespace
 
 void paintPalette(App& app, Ui& ui, const Palette& t, float w, float h) {
@@ -541,27 +564,65 @@ void paintPalette(App& app, Ui& ui, const Palette& t, float w, float h) {
     Rect field(fieldX, search.cy() - 17.0f, std::max(40.0f, clearX - 10.0f - fieldX), 34.0f);
 
     {
+        ui.bindInput("palette-query", &app.palette.query);
         const bool focused = ui.isFocus("palette-query");
+        if (focused)
+            ui.syncInputState();
         const std::string& query = app.palette.query;
-        if (query.empty()) {
+        const float textX = field.x + 7.0f;
+        const float avail = std::max(10.0f, field.w - 9.0f);
+        if (focused) {
+            Ui::InputPointer ip;
+            if (ui.consumeInputPointer("palette-query", ip)) {
+                float origin = textX - ui.inputScrollX;
+                size_t pressPos = paletteCaretFromX(g, query, ip.pressX, origin);
+                size_t dragPos = paletteCaretFromX(g, query, ip.x, origin);
+                if (ip.dragging)
+                    ui.setInputCaretAnchor(dragPos, pressPos);
+                else
+                    ui.setInputCaretAnchor(pressPos, pressPos);
+            }
+            size_t caret = ui.inputCaretPos();
+            size_t anchor = ui.inputAnchorPos();
+            float totalW = query.empty() ? 0.0f : g.textWidth(query, SEARCH_STYLE);
+            float caretPx = caret == 0 ? 0.0f : g.textWidth(query.substr(0, caret), SEARCH_STYLE);
+            float maxScroll = std::max(0.0f, totalW - avail + 2.0f);
+            float s = ui.inputScrollX;
+            if (caretPx > s + avail - 2.0f)
+                s = caretPx - avail + 2.0f;
+            else if (caretPx < s)
+                s = caretPx;
+            s = std::clamp(s, 0.0f, maxScroll);
+            ui.inputScrollX = s;
+            g.pushClip(Rect(field.x, field.y - 2.0f, field.w, field.h + 4.0f));
+            if (query.empty()) {
+                g.drawText(Rect(textX, field.y, avail, field.h), SEARCH_PLACEHOLDER, SEARCH_STYLE, t.faint,
+                           HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+            } else {
+                if (anchor != caret) {
+                    size_t a = std::min(anchor, caret);
+                    size_t b = std::max(anchor, caret);
+                    float x0 = a == 0 ? 0.0f : g.textWidth(query.substr(0, a), SEARCH_STYLE);
+                    float x1 = b == 0 ? 0.0f : g.textWidth(query.substr(0, b), SEARCH_STYLE);
+                    g.fillRect(Rect(textX + x0 - s, field.cy() - 10.0f, std::max(0.0f, x1 - x0), 20.0f),
+                               t.accent.withA(0.32f));
+                }
+                g.drawText(Rect(textX - s, field.y, totalW + 4.0f, field.h), query, SEARCH_STYLE, t.text, HAlign::Left,
+                           VAlign::Middle);
+            }
+            g.fillRect(Rect(textX - s + caretPx, field.cy() - 9.0f, 1.5f, 18.0f), t.text);
+            g.popClip();
+        } else if (query.empty()) {
             g.drawText(Rect(field.x + 7.0f, field.y, std::max(20.0f, field.w - 7.0f), field.h), SEARCH_PLACEHOLDER,
                        SEARCH_STYLE, t.faint, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
         } else {
             float tw = g.textWidth(query, SEARCH_STYLE);
-            float avail = std::max(10.0f, field.w - 9.0f);
             float shift = tw > avail ? tw - avail : 0.0f;
             g.pushClip(Rect(field.x, field.y - 2.0f, field.w, field.h + 4.0f));
-            g.drawText(Rect(field.x + 7.0f - shift, field.y, tw + 4.0f, field.h), query, SEARCH_STYLE, t.text,
-                       HAlign::Left, VAlign::Middle);
+            g.drawText(Rect(textX - shift, field.y, tw + 4.0f, field.h), query, SEARCH_STYLE, t.text, HAlign::Left,
+                       VAlign::Middle);
             g.popClip();
         }
-        if (focused) {
-            float tw = query.empty() ? 0.0f : g.textWidth(query, SEARCH_STYLE);
-            float cx =
-                query.empty() ? field.x + 0.5f : field.x + 7.0f + std::min(tw, std::max(10.0f, field.w - 9.0f)) + 1.0f;
-            g.fillRect(Rect(cx, field.cy() - 9.0f, 1.5f, 18.0f), t.text);
-        }
-        ui.bindInput("palette-query", &app.palette.query);
         ui.hit("palette-query", Rect(field.x, search.y, field.w + 10.0f, search.h), true);
     }
     widgets::iconBtn(ui, "palette:clear", clearR, Icon::X, IconBtnKind::Ghost, t, 13.0f);
