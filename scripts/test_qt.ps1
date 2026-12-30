@@ -15,6 +15,10 @@ Write-Host "== Core tests (vault, crypto, keychain, VT, JSON, Ed25519 key) =="
 & (Join-Path $bin "core_test.exe")
 if ($LASTEXITCODE -ne 0) { $failures++ }
 
+Write-Host "== Key import parser test =="
+& (Join-Path $bin "key_import_test.exe")
+if ($LASTEXITCODE -ne 0) { $failures++ }
+
 Write-Host "== Qt GUI smoke test (raster canvas) =="
 & (Join-Path $bin "qt_ui_test.exe")
 if ($LASTEXITCODE -ne 0) { $failures++ }

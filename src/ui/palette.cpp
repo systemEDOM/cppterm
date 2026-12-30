@@ -156,7 +156,11 @@ std::vector<PaletteItem> buildResults(const App& app) {
     for (const Host& h : app.data.hosts) {
         std::string group = app.data.groupName(h.group_id);
         if (!emptyQ) {
-            std::string hay = h.label + " " + h.hostname + " " + h.username + " " + group;
+            std::string hay = h.label + " " + h.hostname + " " + group;
+            for (const auto& ident : h.identities) {
+                hay += " ";
+                hay += ident.username;
+            }
             for (const auto& tag : h.tags) {
                 hay += " ";
                 hay += tag;
@@ -167,7 +171,11 @@ std::vector<PaletteItem> buildResults(const App& app) {
         PaletteItem it;
         it.kind = ItemKind::Host;
         it.title = h.label;
-        it.detail = hostTarget(h.hostname, h.port, h.username) + " · " + (group.empty() ? "Ungrouped" : group);
+        const HostIdentity* ident = h.defaultIdentity();
+        it.detail = hostTarget(h.hostname, h.port, ident ? ident->username : "") + " · " +
+                    (group.empty() ? "Ungrouped" : group);
+        if (h.identities.size() > 1)
+            it.detail += " · " + std::to_string(h.identities.size()) + " users";
         it.badge = "Host";
         it.icon = Icon::Server;
         it.hostId = h.id;

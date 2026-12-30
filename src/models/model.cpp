@@ -245,8 +245,49 @@ std::string normalizeHostname(const std::string& h) {
         s.pop_back();
     return lowerAscii(s);
 }
-std::string hostNaturalKey(const std::string& hostname, int port, const std::string& username) {
-    return normalizeHostname(hostname) + "|" + std::to_string(port) + "|" + lowerAscii(trim(username));
+std::string hostNaturalKey(const std::string& hostname, int port) {
+    return normalizeHostname(hostname) + "|" + std::to_string(port);
+}
+std::string hostIdentityNaturalKey(const std::string& hostId, const std::string& username) {
+    return hostId + "|" + lowerAscii(trim(username));
+}
+const HostIdentity* Host::defaultIdentity() const {
+    for (const auto& i : identities)
+        if (i.is_default)
+            return &i;
+    return identities.empty() ? nullptr : &identities.front();
+}
+HostIdentity* Host::defaultIdentity() {
+    for (auto& i : identities)
+        if (i.is_default)
+            return &i;
+    return identities.empty() ? nullptr : &identities.front();
+}
+const HostIdentity* Host::identityById(const std::string& id) const {
+    for (const auto& i : identities)
+        if (i.id == id)
+            return &i;
+    return nullptr;
+}
+HostIdentity* Host::identityById(const std::string& id) {
+    for (auto& i : identities)
+        if (i.id == id)
+            return &i;
+    return nullptr;
+}
+const HostIdentity* Host::identityByUsername(const std::string& username) const {
+    std::string key = lowerAscii(trim(username));
+    for (const auto& i : identities)
+        if (lowerAscii(trim(i.username)) == key)
+            return &i;
+    return nullptr;
+}
+HostIdentity* Host::identityByUsername(const std::string& username) {
+    std::string key = lowerAscii(trim(username));
+    for (auto& i : identities)
+        if (lowerAscii(trim(i.username)) == key)
+            return &i;
+    return nullptr;
 }
 std::string hostTargetFull(const std::string& hostname, int port, const std::string& username) {
     return username + "@" + hostname + ":" + std::to_string(port);

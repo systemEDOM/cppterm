@@ -9,11 +9,14 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <sodium.h>
+#include <sqlite3.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 
 namespace fs = std::filesystem;
 static int failures = 0;
@@ -73,25 +76,47 @@ int main() {
         CHECK(v.meta().kdf_memory_kib == 65536 && v.meta().kdf_iterations == 3 && v.meta().kdf_parallelism == 1);
         Group g;
         CHECK(v.createGroup("Production", g, &err));
+
+        // Key referenced by key-auth identities below.
+        SshKey hostKey;
+        std::string hostKeyArmor;
+        CHECK(cppterm::generateEd25519OpenSshKey("host-key", "host-key@cppterm", hostKey, hostKeyArmor));
+        CHECK(v.saveKey(hostKey, hostKeyArmor, std::nullopt, true, &err));
+
         Host h;
         h.label = "web-1";
         h.hostname = "web1.example.com";
         h.port = 22;
-        h.username = "deploy";
-        h.auth_method = "password";
         h.group_id = g.id;
         h.tags = {"web", "prod"};
         h.favorite = true;
         h.notes = "hello";
-        CHECK(v.saveHost(h, std::optional<std::string>("s3cret-pass"), &err));
+        HostIdentity deploy;
+        deploy.id = "id-web1-deploy";
+        deploy.username = "deploy";
+        deploy.auth_method = "password";
+        h.identities.push_back(deploy);
+        std::map<std::string, std::string> web1Passwords;
+        web1Passwords["id-web1-deploy"] = "s3cret-pass";
+        CHECK(v.saveHost(h, web1Passwords, &err));
+        CHECK(!h.id.empty() && h.identities.size() == 1 && h.identities[0].id == "id-web1-deploy" &&
+              h.identities[0].host_id == h.id && h.identities[0].is_default);
+
         Host h2;
         h2.label = "web-2";
         h2.hostname = "web2.example.com";
         h2.port = 2222;
-        h2.username = "deploy";
-        h2.auth_method = "password";
-        CHECK(v.saveHost(h2, std::nullopt, &err));
-        CHECK(v.saveHost(h2, std::optional<std::string>("another-pass"), &err));
+        HostIdentity deploy2;
+        deploy2.id = "id-web2-deploy";
+        deploy2.username = "deploy";
+        deploy2.auth_method = "password";
+        h2.identities.push_back(deploy2);
+        CHECK(v.saveHost(h2, std::map<std::string, std::string>{}, &err));  // no password yet
+        CHECK(h2.identities[0].password_sealed.empty());
+        std::map<std::string, std::string> web2Passwords;
+        web2Passwords["id-web2-deploy"] = "another-pass";
+        CHECK(v.saveHost(h2, web2Passwords, &err));
+        CHECK(!h2.identities[0].password_sealed.empty());
         Snippet s;
         s.name = "Disk usage";
         s.command = "df -h";
@@ -130,17 +155,263 @@ int main() {
         DemoData d;
         CHECK(v.loadAll(d, &err));
         CHECK(d.groups.size() == 1 && d.hosts.size() == 2 && d.snippets.size() == 1 && d.forwards.size() == 1 &&
-              d.known_hosts.size() == 1);
+              d.known_hosts.size() == 1 && d.keys.size() == 1);
         const Host* web1 = d.hostByLabel("web-1");
         CHECK(web1 != nullptr);
         if (web1) {
             CHECK(web1->tags.size() == 2 && web1->favorite && web1->notes == "hello");
-            std::string pw;
-            CHECK(v.openSecretString("hosts", web1->id, "password", web1->password_sealed, pw));
-            CHECK(pw == "s3cret-pass");
-            // Tamper AAD binding: decrypting with wrong record ID must fail.
-            std::string bad;
-            CHECK(!v.openSecretString("hosts", "wrong-record", "password", web1->password_sealed, bad));
+            CHECK(web1->identities.size() == 1);
+            const HostIdentity* def = web1->defaultIdentity();
+            CHECK(def != nullptr && def->id == "id-web1-deploy" && def->username == "deploy" && def->is_default &&
+                  def->auth_method == "password" && !def->key_id.has_value());
+            if (def) {
+                std::string pw;
+                CHECK(v.openSecretString("hosts", def->id, "password", def->password_sealed, pw));
+                CHECK(pw == "s3cret-pass");
+                // Tamper AAD binding: decrypting with wrong record ID must fail.
+                std::string bad;
+                CHECK(!v.openSecretString("hosts", "wrong-record", "password", def->password_sealed, bad));
+            }
+        }
+        const Host* web2 = d.hostByLabel("web-2");
+        CHECK(web2 != nullptr);
+        if (web2) {
+            const HostIdentity* def2 = web2->defaultIdentity();
+            CHECK(web2->identities.size() == 1 && def2 != nullptr && def2->username == "deploy");
+            if (def2) {
+                std::string pw2;
+                CHECK(v.openSecretString("hosts", def2->id, "password", def2->password_sealed, pw2));
+                CHECK(pw2 == "another-pass");
+            }
+        }
+        const std::string web1Id = web1 ? web1->id : std::string();
+        const std::string hostKeyId = d.keys.empty() ? std::string() : d.keys[0].id;
+
+        // ---------- Multi-identity hosts ----------
+        {
+            DemoData d2;
+            CHECK(v.loadAll(d2, &err));
+            Host* cur = d2.hostById(web1Id);
+            CHECK(cur != nullptr && cur->identities.size() == 1);
+            if (cur) {
+                std::vector<uint8_t> deployBlob = cur->identities[0].password_sealed;
+                HostIdentity root;
+                root.id = "id-web1-root";
+                root.username = "root";
+                root.auth_method = "key";
+                root.key_id = hostKeyId;
+                cur->identities.push_back(root);
+                CHECK(v.saveHost(*cur, std::map<std::string, std::string>{}, &err));
+                // Existing sealed password is preserved byte-for-byte when no new password is supplied.
+                CHECK(cur->identities[0].password_sealed == deployBlob);
+                CHECK(cur->identities[1].password_sealed.empty());
+                CHECK(cur->identities[0].is_default && !cur->identities[1].is_default);
+            }
+            DemoData d3;
+            CHECK(v.loadAll(d3, &err));
+            const Host* w3 = d3.hostById(web1Id);
+            CHECK(w3 != nullptr && w3->identities.size() == 2);
+            if (w3) {
+                CHECK(w3->defaultIdentity() != nullptr && w3->defaultIdentity()->username == "deploy");
+                const HostIdentity* dep = w3->identityByUsername("deploy");
+                const HostIdentity* rt = w3->identityByUsername("root");
+                CHECK(dep != nullptr && rt != nullptr);
+                if (dep) {
+                    std::string pw;
+                    CHECK(v.openSecretString("hosts", dep->id, "password", dep->password_sealed, pw));
+                    CHECK(pw == "s3cret-pass");
+                }
+                if (rt) {
+                    CHECK(rt->auth_method == "key" && rt->key_id.has_value() && *rt->key_id == hostKeyId &&
+                          !rt->is_default && rt->password_sealed.empty());
+                }
+            }
+        }
+        // Switching the default identity round-trips.
+        {
+            DemoData d4;
+            CHECK(v.loadAll(d4, &err));
+            Host* cur = d4.hostById(web1Id);
+            CHECK(cur != nullptr && cur->identities.size() == 2);
+            if (cur) {
+                for (auto& ident : cur->identities)
+                    ident.is_default = ident.username == "root";
+                CHECK(v.saveHost(*cur, std::map<std::string, std::string>{}, &err));
+            }
+            DemoData d5;
+            CHECK(v.loadAll(d5, &err));
+            const Host* w5 = d5.hostById(web1Id);
+            CHECK(w5 != nullptr && w5->defaultIdentity() != nullptr && w5->defaultIdentity()->username == "root");
+            CHECK(w5 != nullptr && w5->identityByUsername("deploy") != nullptr &&
+                  !w5->identityByUsername("deploy")->is_default);
+        }
+        // Multiple flagged defaults: the first flagged identity wins, the rest are cleared.
+        {
+            DemoData d6;
+            CHECK(v.loadAll(d6, &err));
+            Host* cur = d6.hostById(web1Id);
+            CHECK(cur != nullptr && cur->identities.size() == 2);
+            if (cur) {
+                for (auto& ident : cur->identities)
+                    ident.is_default = true;
+                CHECK(v.saveHost(*cur, std::map<std::string, std::string>{}, &err));
+                CHECK(cur->identities[0].username == "deploy" && cur->identities[0].is_default &&
+                      !cur->identities[1].is_default);
+            }
+            DemoData d7;
+            CHECK(v.loadAll(d7, &err));
+            const Host* w7 = d7.hostById(web1Id);
+            CHECK(w7 != nullptr && w7->identities.size() == 2 && w7->identities[0].username == "deploy" &&
+                  w7->identities[0].is_default && !w7->identities[1].is_default);
+        }
+        // No flagged default: the first identity becomes the default.
+        {
+            DemoData d8;
+            CHECK(v.loadAll(d8, &err));
+            Host* cur = d8.hostById(web1Id);
+            CHECK(cur != nullptr && cur->identities.size() == 2);
+            if (cur) {
+                for (auto& ident : cur->identities)
+                    ident.is_default = false;
+                CHECK(v.saveHost(*cur, std::map<std::string, std::string>{}, &err));
+                CHECK(cur->identities[0].is_default && !cur->identities[1].is_default);
+            }
+            DemoData d9;
+            CHECK(v.loadAll(d9, &err));
+            const Host* w9 = d9.hostById(web1Id);
+            CHECK(w9 != nullptr && w9->identities.size() == 2 && w9->defaultIdentity() != nullptr &&
+                  w9->defaultIdentity()->username == "deploy");
+        }
+        // Updating one password replaces only that identity's blob.
+        {
+            DemoData da;
+            CHECK(v.loadAll(da, &err));
+            Host* cur = da.hostById(web1Id);
+            HostIdentity* dep = cur ? cur->identityByUsername("deploy") : nullptr;
+            HostIdentity* rt = cur ? cur->identityByUsername("root") : nullptr;
+            CHECK(cur != nullptr && dep != nullptr && rt != nullptr);
+            if (cur && dep && rt) {
+                std::vector<uint8_t> before = dep->password_sealed;
+                std::vector<uint8_t> rootBefore = rt->password_sealed;
+                std::map<std::string, std::string> pws;
+                pws[dep->id] = "changed-pass";
+                CHECK(v.saveHost(*cur, pws, &err));
+                HostIdentity* depAfter = cur->identityByUsername("deploy");
+                HostIdentity* rtAfter = cur->identityByUsername("root");
+                CHECK(depAfter != nullptr && rtAfter != nullptr);
+                if (depAfter && rtAfter) {
+                    CHECK(!depAfter->password_sealed.empty() && depAfter->password_sealed != before);
+                    CHECK(rtAfter->password_sealed == rootBefore);
+                    std::string pw;
+                    CHECK(v.openSecretString("hosts", depAfter->id, "password", depAfter->password_sealed, pw));
+                    CHECK(pw == "changed-pass");
+                    DemoData db;
+                    CHECK(v.loadAll(db, &err));
+                    const Host* wb = db.hostById(web1Id);
+                    const HostIdentity* depDb = wb ? wb->identityByUsername("deploy") : nullptr;
+                    CHECK(depDb != nullptr && depDb->password_sealed == depAfter->password_sealed);
+                    if (depDb) {
+                        std::string pwDb;
+                        CHECK(v.openSecretString("hosts", depDb->id, "password", depDb->password_sealed, pwDb));
+                        CHECK(pwDb == "changed-pass");
+                    }
+                }
+            }
+        }
+        // Non-key auth clears any stale key_id when switching to agent auth.
+        {
+            DemoData dc;
+            CHECK(v.loadAll(dc, &err));
+            Host* cur = dc.hostById(web1Id);
+            HostIdentity* rt = cur ? cur->identityByUsername("root") : nullptr;
+            CHECK(rt != nullptr);
+            if (cur && rt) {
+                rt->auth_method = "agent";
+                CHECK(rt->key_id.has_value());
+                CHECK(v.saveHost(*cur, std::map<std::string, std::string>{}, &err));
+                rt = cur->identityByUsername("root");
+                CHECK(rt != nullptr && !rt->key_id.has_value() && rt->auth_method == "agent");
+            }
+        }
+        // Validation failures are rejected with friendly errors and leave stored hosts untouched.
+        {
+            DemoData dd;
+            CHECK(v.loadAll(dd, &err));
+            Host* cur = dd.hostById(web1Id);
+            CHECK(cur != nullptr);
+            if (cur) {
+                Host badUser = *cur;
+                HostIdentity dupUser;
+                dupUser.id = "id-dup-user";
+                dupUser.username = "  DEPLOY  ";
+                dupUser.auth_method = "agent";
+                badUser.identities.push_back(dupUser);
+                std::string e;
+                CHECK(!v.saveHost(badUser, std::map<std::string, std::string>{}, &e));
+                CHECK(e == "Each user can appear only once on a host.");
+            }
+            std::string e;
+            Host badKey;
+            badKey.label = "bad-key";
+            badKey.hostname = "bad-key.example.com";
+            HostIdentity bk;
+            bk.username = "root";
+            bk.auth_method = "key";
+            badKey.identities.push_back(bk);
+            CHECK(!v.saveHost(badKey, std::map<std::string, std::string>{}, &e));
+            CHECK(e == "Choose a key, or generate one in the keychain.");
+
+            Host emptyUsers;
+            emptyUsers.label = "empty-users";
+            emptyUsers.hostname = "empty-users.example.com";
+            CHECK(!v.saveHost(emptyUsers, std::map<std::string, std::string>{}, &e));
+            CHECK(e == "A host needs at least one user.");
+
+            Host blankUser;
+            blankUser.label = "blank-user";
+            blankUser.hostname = "blank-user.example.com";
+            HostIdentity bu;
+            bu.username = "   ";
+            bu.auth_method = "agent";
+            blankUser.identities.push_back(bu);
+            CHECK(!v.saveHost(blankUser, std::map<std::string, std::string>{}, &e));
+            CHECK(e == "Enter the SSH username.");
+
+            Host dupHost;
+            dupHost.label = "web-1-again";
+            dupHost.hostname = " WEB1.example.com ";
+            dupHost.port = 22;
+            HostIdentity dh;
+            dh.username = "other";
+            dh.auth_method = "agent";
+            dupHost.identities.push_back(dh);
+            CHECK(!v.saveHost(dupHost, std::map<std::string, std::string>{}, &e));
+            CHECK(e == "A host with this address already exists. Edit that host to add another user.");
+        }
+        // Removing an identity deletes it; the default moves to the first remaining identity.
+        {
+            DemoData de;
+            CHECK(v.loadAll(de, &err));
+            Host* cur = de.hostById(web1Id);
+            CHECK(cur != nullptr && cur->identities.size() == 2);
+            if (cur) {
+                for (auto& ident : cur->identities)
+                    ident.is_default = ident.username == "root";
+                CHECK(v.saveHost(*cur, std::map<std::string, std::string>{}, &err));
+                cur->identities.erase(std::remove_if(cur->identities.begin(), cur->identities.end(),
+                                                     [](const HostIdentity& i) { return i.username == "root"; }),
+                                      cur->identities.end());
+                CHECK(cur->identities.size() == 1);
+                CHECK(v.saveHost(*cur, std::map<std::string, std::string>{}, &err));
+                CHECK(cur->identities.size() == 1 && cur->identities[0].username == "deploy" &&
+                      cur->identities[0].is_default);
+            }
+            DemoData df;
+            CHECK(v.loadAll(df, &err));
+            const Host* wf = df.hostById(web1Id);
+            CHECK(wf != nullptr && wf->identities.size() == 1 && wf->identityByUsername("root") == nullptr &&
+                  wf->defaultIdentity() != nullptr && wf->defaultIdentity()->username == "deploy" &&
+                  wf->defaultIdentity()->is_default);
         }
         const QJsonObject st2 = v.loadSettingsJson();
         CHECK(cppterm::json::strOr(st2, "theme") == "dark" && cppterm::json::intOr(st2, "scrollback_lines") == 12345);
@@ -643,6 +914,298 @@ int main() {
         auto retried = applyStaged(seamExe, "0.2.1", &retry);
         CHECK(retried.ok() && retried.value.kind == ApplyKind::Applied && (slept2 == std::vector<int>{50}));
         CHECK(readFile(seamExe) == std::string(newBytes.constData(), static_cast<size_t>(newBytes.size())));
+    }
+
+    // ---------- Host schema v1 -> v2 migration ----------
+    {
+        const std::string legacyPath = dir + "/legacy_v1.db";
+        const char* legacySchema = R"SQL(
+CREATE TABLE vault_meta (
+    id                   INTEGER PRIMARY KEY CHECK (id = 1),
+    vault_id             TEXT    NOT NULL UNIQUE,
+    kdf_algorithm        TEXT    NOT NULL CHECK (kdf_algorithm = 'argon2id'),
+    kdf_memory_kib       INTEGER NOT NULL CHECK (kdf_memory_kib BETWEEN 8 AND 2097152),
+    kdf_iterations       INTEGER NOT NULL CHECK (kdf_iterations BETWEEN 1 AND 64),
+    kdf_parallelism      INTEGER NOT NULL CHECK (kdf_parallelism BETWEEN 1 AND 8),
+    kdf_salt             BLOB    NOT NULL CHECK (length(kdf_salt) = 16),
+    wrapped_dek          BLOB    NOT NULL CHECK (length(wrapped_dek) >= 41),
+    keychain_wrapped_dek BLOB    NULL CHECK (keychain_wrapped_dek IS NULL OR length(keychain_wrapped_dek) >= 41),
+    keychain_enabled     INTEGER NOT NULL DEFAULT 0 CHECK (keychain_enabled IN (0, 1)),
+    created_at           INTEGER NOT NULL,
+    updated_at           INTEGER NOT NULL,
+    CHECK (keychain_enabled = 0 OR keychain_wrapped_dek IS NOT NULL)
+);
+CREATE TABLE groups (
+    id         TEXT    PRIMARY KEY,
+    name       TEXT    NOT NULL,
+    name_key   TEXT    NOT NULL UNIQUE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE ssh_keys (
+    id                  TEXT    PRIMARY KEY,
+    name                TEXT    NOT NULL,
+    key_type            TEXT    NOT NULL,
+    fingerprint_sha256  TEXT    NOT NULL UNIQUE,
+    public_key          TEXT    NOT NULL,
+    has_passphrase      INTEGER NOT NULL CHECK (has_passphrase IN (0, 1)),
+    private_key_sealed  BLOB    NOT NULL CHECK (length(private_key_sealed) >= 41),
+    passphrase_sealed   BLOB    NULL CHECK (passphrase_sealed IS NULL OR length(passphrase_sealed) >= 41),
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL,
+    CHECK ((has_passphrase = 1) = (passphrase_sealed IS NOT NULL))
+);
+CREATE TABLE hosts (
+    id              TEXT    PRIMARY KEY,
+    label           TEXT    NOT NULL,
+    hostname        TEXT    NOT NULL,
+    port            INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    username        TEXT    NOT NULL,
+    auth_method     TEXT    NOT NULL CHECK (auth_method IN ('password', 'key', 'agent')),
+    key_id          TEXT    NULL REFERENCES ssh_keys(id) ON DELETE RESTRICT,
+    group_id        TEXT    NULL REFERENCES groups(id) ON DELETE SET NULL,
+    tags            TEXT    NOT NULL DEFAULT '[]',
+    favorite        INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
+    notes           TEXT    NOT NULL DEFAULT '',
+    password_sealed BLOB    NULL CHECK (password_sealed IS NULL OR length(password_sealed) >= 41),
+    natural_key     TEXT    NOT NULL UNIQUE,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    CHECK ((auth_method = 'key') = (key_id IS NOT NULL)),
+    CHECK (password_sealed IS NULL OR auth_method = 'password')
+);
+CREATE INDEX idx_hosts_group ON hosts(group_id);
+CREATE INDEX idx_hosts_key   ON hosts(key_id);
+CREATE TABLE known_hosts (
+    id                 TEXT    PRIMARY KEY,
+    hostname           TEXT    NOT NULL,
+    port               INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    key_type           TEXT    NOT NULL,
+    public_key         TEXT    NOT NULL,
+    fingerprint_sha256 TEXT    NOT NULL,
+    natural_key        TEXT    NOT NULL UNIQUE,
+    added_at           INTEGER NOT NULL
+);
+CREATE TABLE snippets (
+    id          TEXT    PRIMARY KEY,
+    name        TEXT    NOT NULL,
+    name_key    TEXT    NOT NULL UNIQUE,
+    command     TEXT    NOT NULL,
+    description TEXT    NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE TABLE port_forwards (
+    id          TEXT    PRIMARY KEY,
+    host_id     TEXT    NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    name        TEXT    NOT NULL,
+    kind        TEXT    NOT NULL CHECK (kind IN ('local', 'remote', 'dynamic')),
+    bind_host   TEXT    NOT NULL,
+    bind_port   INTEGER NOT NULL CHECK (bind_port BETWEEN 1 AND 65535),
+    target_host TEXT    NULL,
+    target_port INTEGER NULL CHECK (target_port IS NULL OR target_port BETWEEN 1 AND 65535),
+    auto_start  INTEGER NOT NULL DEFAULT 0 CHECK (auto_start IN (0, 1)),
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    CHECK (
+        (kind = 'dynamic' AND target_host IS NULL AND target_port IS NULL)
+        OR
+        (kind IN ('local', 'remote') AND target_host IS NOT NULL AND target_port IS NOT NULL)
+    )
+);
+CREATE INDEX idx_port_forwards_host ON port_forwards(host_id);
+CREATE TABLE settings (
+    key        TEXT    PRIMARY KEY,
+    value      TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+)SQL";
+
+        sqlite3* raw = nullptr;
+        CHECK(sqlite3_open_v2(legacyPath.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) ==
+              SQLITE_OK);
+        auto rawExec = [&](const std::string& sql) {
+            char* msg = nullptr;
+            int rc = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &msg);
+            if (rc != SQLITE_OK)
+                std::printf("legacy sql failed: %s\n", msg ? msg : "");
+            if (msg)
+                sqlite3_free(msg);
+            return rc == SQLITE_OK;
+        };
+        auto hexBlob = [](const std::vector<uint8_t>& b) {
+            static const char* digits = "0123456789abcdef";
+            std::string out = "X'";
+            for (uint8_t v : b) {
+                out.push_back(digits[v >> 4]);
+                out.push_back(digits[v & 15]);
+            }
+            out.push_back('\'');
+            return out;
+        };
+        auto sqlQuote = [](const std::string& s) {
+            std::string out = "'";
+            for (char c : s) {
+                if (c == '\'')
+                    out += "''";
+                else
+                    out.push_back(c);
+            }
+            out.push_back('\'');
+            return out;
+        };
+
+        CHECK(rawExec(legacySchema));
+        std::vector<uint8_t> salt(16, 0x5A);
+        std::vector<uint8_t> wrappedDek(41, 0x00);
+        wrappedDek[0] = 0x01;
+        CHECK(rawExec("INSERT INTO vault_meta (id,vault_id,kdf_algorithm,kdf_memory_kib,kdf_iterations,"
+                      "kdf_parallelism,kdf_salt,wrapped_dek,keychain_wrapped_dek,keychain_enabled,created_at,"
+                      "updated_at) VALUES (1,'11111111-2222-3333-4444-555555555555','argon2id',65536,3,1," +
+                      hexBlob(salt) + "," + hexBlob(wrappedDek) + ",NULL,0,1000,1000)"));
+        CHECK(rawExec("INSERT INTO groups (id,name,name_key,sort_order,created_at,updated_at) VALUES "
+                      "('g1','Production','production',0,1000,1000)"));
+        std::vector<uint8_t> privSealed(41, 0x22);
+        CHECK(rawExec("INSERT INTO ssh_keys (id,name,key_type,fingerprint_sha256,public_key,has_passphrase,"
+                      "private_key_sealed,passphrase_sealed,created_at,updated_at) VALUES "
+                      "('k1','prod-key','ssh-ed25519','SHA256:legacy','ssh-ed25519 AAAA',0," +
+                      hexBlob(privSealed) + ",NULL,1000,1000)"));
+
+        std::vector<uint8_t> blobA(49), blobB(45);
+        for (size_t i = 0; i < blobA.size(); ++i)
+            blobA[i] = (uint8_t)(0x10 + i);
+        blobA[0] = 0x01;
+        for (size_t i = 0; i < blobB.size(); ++i)
+            blobB[i] = (uint8_t)(0x80 + i);
+        blobB[0] = 0x01;
+        const std::string hostCols = "id,label,hostname,port,username,auth_method,key_id,group_id,tags,favorite,"
+                                     "notes,password_sealed,natural_key,created_at,updated_at";
+        // Three legacy rows share normalized web.example.com:22 (h-old-1 is earliest -> canonical);
+        // h-old-3 is a unique host.
+        CHECK(rawExec("INSERT INTO hosts (" + hostCols +
+                      ") VALUES ('h-old-1','web-old','web.example.com',22,'deploy','password',NULL,NULL," +
+                      sqlQuote("[\"web\",\"prod\"]") + ",1," + sqlQuote("first note") + "," + hexBlob(blobA) +
+                      ",'web.example.com|22|deploy',100,200)"));
+        CHECK(rawExec("INSERT INTO hosts (" + hostCols +
+                      ") VALUES ('h-old-2','web-dup','WEB.example.com',22,'root','key','k1','g1'," +
+                      sqlQuote("[\"prod\",\"ops\"]") + ",0," + sqlQuote("second note") +
+                      ",NULL,'web.example.com|22|root',150,300)"));
+        CHECK(rawExec("INSERT INTO hosts (" + hostCols +
+                      ") VALUES ('h-old-4','web-third','web.example.com',22,'andrew','agent',NULL,'g1'," +
+                      sqlQuote("[\"ops\",\"web\"]") + ",0," + sqlQuote("first note") +
+                      ",NULL,'web.example.com|22|andrew',180,250)"));
+        CHECK(rawExec("INSERT INTO hosts (" + hostCols +
+                      ") VALUES ('h-old-3','db','db.example.com',2222,'admin','password',NULL,'g1'," + sqlQuote("[]") +
+                      ",0," + sqlQuote("second note") + "," + hexBlob(blobB) +
+                      ",'db.example.com|2222|admin',400,500)"));
+        CHECK(rawExec("INSERT INTO port_forwards (id,host_id,name,kind,bind_host,bind_port,target_host,"
+                      "target_port,auto_start,created_at,updated_at) VALUES "
+                      "('f1','h-old-2','pg','local','127.0.0.1',15432,'db.internal',5432,0,1000,1000)"));
+        CHECK(rawExec("INSERT INTO port_forwards (id,host_id,name,kind,bind_host,bind_port,target_host,"
+                      "target_port,auto_start,created_at,updated_at) VALUES "
+                      "('f2','h-old-3','web','dynamic','127.0.0.1',1080,NULL,NULL,0,1001,1001)"));
+        CHECK(rawExec("INSERT INTO known_hosts (id,hostname,port,key_type,public_key,fingerprint_sha256,"
+                      "natural_key,added_at) VALUES ('kh1','web.example.com',22,'ssh-ed25519','ssh-ed25519 AAAA',"
+                      "'SHA256:kh','web.example.com|22|ssh-ed25519',1000)"));
+        CHECK(rawExec("INSERT INTO snippets (id,name,name_key,command,description,created_at,updated_at) VALUES "
+                      "('s1','Disk','disk','df -h','',1000,1000)"));
+        CHECK(rawExec("INSERT INTO settings (key,value,updated_at) VALUES ('app.settings.v1','{}',1000)"));
+        CHECK(rawExec("PRAGMA user_version = 1;"));
+        sqlite3_close(raw);
+        raw = nullptr;
+
+        cppterm::Vault mv;
+        std::string merr;
+        CHECK(mv.open(legacyPath, &merr));
+        if (!merr.empty())
+            std::printf("legacy open err: %s\n", merr.c_str());
+        DemoData md;
+        CHECK(mv.loadAll(md, &merr));
+        CHECK(mv.meta().vault_id == "11111111-2222-3333-4444-555555555555");
+
+        // Verify on-disk migration: user_version bumped to 2 and foreign keys are clean.
+        {
+            sqlite3* chk = nullptr;
+            CHECK(sqlite3_open_v2(legacyPath.c_str(), &chk, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+            sqlite3_stmt* vs = nullptr;
+            int ver = 0;
+            if (sqlite3_prepare_v2(chk, "PRAGMA user_version;", -1, &vs, nullptr) == SQLITE_OK) {
+                if (sqlite3_step(vs) == SQLITE_ROW)
+                    ver = sqlite3_column_int(vs, 0);
+                sqlite3_finalize(vs);
+                vs = nullptr;
+            }
+            CHECK(ver == 2);
+            int fkRows = 0;
+            if (sqlite3_prepare_v2(chk, "PRAGMA foreign_key_check;", -1, &vs, nullptr) == SQLITE_OK) {
+                while (sqlite3_step(vs) == SQLITE_ROW)
+                    ++fkRows;
+                sqlite3_finalize(vs);
+                vs = nullptr;
+            }
+            CHECK(fkRows == 0);
+            sqlite3_close(chk);
+        }
+
+        CHECK(md.groups.size() == 1 && md.keys.size() == 1 && md.known_hosts.size() == 1 && md.snippets.size() == 1 &&
+              md.forwards.size() == 2);
+        CHECK(md.hosts.size() == 2);
+        const Host* web = md.hostByLabel("web-old");
+        CHECK(web != nullptr);
+        if (web) {
+            CHECK(web->id == "h-old-1" && web->hostname == "web.example.com" && web->port == 22);
+            CHECK(web->group_id.has_value() && *web->group_id == "g1");
+            CHECK(web->tags == (std::vector<std::string>{"web", "prod", "ops"}));
+            CHECK(web->favorite && web->notes == "first note\nsecond note");
+            CHECK(web->created_at == 100 && web->updated_at == 300);
+            CHECK(web->identities.size() == 3);
+            if (web->identities.size() == 3) {
+                const HostIdentity& i1 = web->identities[0];
+                CHECK(i1.id == "h-old-1" && i1.host_id == "h-old-1" && i1.username == "deploy" &&
+                      i1.auth_method == "password" && !i1.key_id.has_value() && i1.is_default &&
+                      i1.password_sealed == blobA && i1.created_at == 100 && i1.updated_at == 200);
+                const HostIdentity& i2 = web->identities[1];
+                CHECK(i2.id == "h-old-2" && i2.host_id == "h-old-1" && i2.username == "root" &&
+                      i2.auth_method == "key" && i2.key_id.has_value() && *i2.key_id == "k1" && !i2.is_default &&
+                      i2.password_sealed.empty() && i2.created_at == 150 && i2.updated_at == 300);
+                const HostIdentity& i3 = web->identities[2];
+                CHECK(i3.id == "h-old-4" && i3.host_id == "h-old-1" && i3.username == "andrew" &&
+                      i3.auth_method == "agent" && !i3.key_id.has_value() && !i3.is_default &&
+                      i3.password_sealed.empty() && i3.created_at == 180 && i3.updated_at == 250);
+            }
+            CHECK(web->defaultIdentity() != nullptr && web->defaultIdentity()->id == "h-old-1");
+        }
+        const Host* dbHost = md.hostByLabel("db");
+        CHECK(dbHost != nullptr);
+        if (dbHost) {
+            CHECK(dbHost->id == "h-old-3" && dbHost->hostname == "db.example.com" && dbHost->port == 2222);
+            CHECK(dbHost->tags.empty() && !dbHost->favorite && dbHost->notes == "second note");
+            CHECK(dbHost->group_id.has_value() && *dbHost->group_id == "g1");
+            CHECK(dbHost->identities.size() == 1);
+            if (dbHost->identities.size() == 1) {
+                const HostIdentity& idn = dbHost->identities[0];
+                CHECK(idn.id == "h-old-3" && idn.host_id == "h-old-3" && idn.username == "admin" &&
+                      idn.auth_method == "password" && idn.is_default && idn.password_sealed == blobB &&
+                      idn.created_at == 400 && idn.updated_at == 500);
+            }
+        }
+        // Forwards referencing a merged duplicate host are remapped to the canonical host.
+        bool f1Ok = false, f2Ok = false;
+        for (const auto& f : md.forwards) {
+            if (f.id == "f1")
+                f1Ok = f.host_id == "h-old-1";
+            if (f.id == "f2")
+                f2Ok = f.host_id == "h-old-3";
+        }
+        CHECK(f1Ok && f2Ok);
+
+        mv.close();
+        std::error_code lec;
+        fs::remove(fs::u8path(legacyPath), lec);
+        fs::remove(fs::u8path(legacyPath + "-wal"), lec);
+        fs::remove(fs::u8path(legacyPath + "-shm"), lec);
+        fs::remove(fs::u8path(legacyPath + "-journal"), lec);
     }
 
     std::printf("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);

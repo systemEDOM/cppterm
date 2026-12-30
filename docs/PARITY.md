@@ -17,7 +17,7 @@ UI (`src/ui`), application layer (`src/app`), models (`src/models`), persistence
 | Hover / scrolling | **Yes** | Hover updates on mouse-move without waiting for the live poll; wheel scrolling uses `Ui::onWheel`. |
 | Native clipboard | **Yes** | `Qt::clipboard` through `platform_qt.cpp`; Ctrl+V paste and copy shortcuts feed the shared input layer. |
 | IME / text input | **Yes** | `Qt::WA_InputMethodEnabled` + `QInputMethodEvent::commitString` into the focused field or terminal; tested with a synthetic commit. AltGr safe (Ctrl+Alt printable text is typed, not treated as a shortcut). |
-| Native file dialogs | **Yes (export)** | Export uses `QFileDialog::getSaveFileName` in GUI builds; headless tests keep deterministic paths. Import file picker remains demo-only (import wizard is not wired live). |
+| Native file dialogs | **Yes** | Export uses `QFileDialog::getSaveFileName`, key import uses `getOpenFileName` in GUI builds; headless tests keep deterministic paths. External export import file picker remains demo-only (import wizard is not wired live). |
 | Native light/dark theme | **Yes** | `System` theme reads `QStyleHints::colorScheme()` and follows `colorSchemeChanged` live. |
 | Native title bar color | **Yes (Windows 11)** | Caption bar painted brand navy `#003473` with light text/glyphs through DWM (`DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`, border, immersive dark mode), re-applied if Qt recreates the HWND; older Windows keeps its default caption. |
 | Open URLs / paths | **Yes** | `QDesktopServices::openUrl`; documents/home via `QStandardPaths`. |
@@ -32,7 +32,8 @@ UI (`src/ui`), application layer (`src/app`), models (`src/models`), persistence
 | Navy & Azure theme, dark / light / System | **Yes** | Same tokens, fonts, radii, icons and copy. System follows the OS via Qt (`QStyleHints::colorScheme`). |
 | Workspace shell: sidebar, filters, tabs, flat split, status bar, empty states, toasts | **Yes** | Tab rename/context menus, close confirmation for connected tabs, launcher tab and drag-to-reorder are not implemented. |
 | Files dock + full-window SFTP view | **Yes** | All screens and hit regions implemented; live data via real SFTP. |
-| Host editor (add/edit/delete, inline group, auth modes, key picker, tags, notes, favorite) | **Yes** | Live save/delete persist to the vault; password placeholder never shows saved secrets. |
+| Host editor (one server, multiple users/identities; auth modes, key picker, tags, notes, favorite) | **Yes** | One host per normalized `hostname:port`, with a user list (username + password/key/agent, default marker). Live save/delete persist to the vault; password placeholders never show saved secrets. |
+| Multi-user hosts / session reuse | **Yes** | Sidebar expands a multi-user host to its identities (`host-identity:<hostId>:<identityId>`); tabs render `label · username`. Opening the same host+user reuses the existing tab; another user opens a new tab. Workspace stores the identity id; SFTP and forwarding follow the selected identity. |
 | Host-key verification modals (TOFU + mismatch) | **Yes** | Live TOFU dialog; live mismatch fails the pane and offers Known hosts, where deleting the old entry makes the next connect prompt again. |
 | Keychain, Known hosts, Snippets, Port forwarding, Import/Export, Settings, Palette, Split menu | **Yes** | Every overlay is interactive; live gaps are listed below. |
 | Keyboard shortcuts (Ctrl+K, palette nav, Ctrl+Shift+N/L/S, Ctrl+B, Ctrl+comma, Ctrl+Tab, terminal chords) | **Partial** | Core shortcuts and terminal key encoding work via Qt key events (`Qt::Key` values passed directly); snippets have no global Run shortcut; F2 inline rename and context-menu keys are not implemented. Qt GUI smoke test covers Ctrl+K, typing, Backspace, Ctrl+V and Escape. |
@@ -41,18 +42,18 @@ UI (`src/ui`), application layer (`src/app`), models (`src/models`), persistence
 
 | Capability | Status | Notes |
 |---|---|---|
-| SQLite schema v1, WAL/FK/secure_delete, same file location | **Yes** | `%LOCALAPPDATA%\CppTerm\vault.db` on Windows (or `CPPTERM_DATA_DIR`). POSIX defaults: `$XDG_DATA_HOME/CppTerm` or `~/.local/share/CppTerm` (Linux), `~/Library/Application Support/CppTerm` (macOS). On first launch, if CppTerm has no vault yet and the pre-rename `RustyTerm` directory has one, `vault.db` (+ WAL/SHM), `workspace.json` and `updater-state.json` are copied once into `CppTerm`. `user_version` guard rejects newer schemas. |
+| SQLite schema v2 (`hosts` + `host_identities`), WAL/FK/secure_delete, v1 auto-migration | **Yes** | `%LOCALAPPDATA%\CppTerm\vault.db` on Windows (or `CPPTERM_DATA_DIR`). POSIX defaults: `$XDG_DATA_HOME/CppTerm` or `~/.local/share/CppTerm` (Linux), `~/Library/Application Support/CppTerm` (macOS). Existing v1 vaults open and migrate automatically: duplicate `hostname:port` rows merge into one host with an identity per user, legacy host password blobs stay decryptable (same AAD), and port forwards are remapped. On first launch, if CppTerm has no vault yet and the pre-rename `RustyTerm` directory has one, `vault.db` (+ WAL/SHM), `workspace.json` and `updater-state.json` are copied once into `CppTerm`. `user_version` guard rejects newer schemas. |
 | Argon2id + XChaCha20-Poly1305, sealed-blob format, AAD binding | **Yes** | Same parameters and AAD; wrong password / tampered AAD fails cleanly (unit tested). |
 | OS credential-store unlock | **Yes / Partial** | Windows: Windows Credential Manager (target `RustyTerm:vault:<id>`, kept for compatibility with vaults created by the original Rust app); Linux/macOS: wrapped key in a per-user `0600` file under the data directory (native Keychain/Secret Service integration is not wired). Enabled on onboarding or Settings -> Security (Remember this device); auto-unlocks at startup, survives manual/auto lock, and Settings can forget the device. |
 | Master password change | **Partial** | `Vault::changeMasterPassword` implemented and tested; not yet exposed in the live Settings overlay. |
 | Auto-lock timer | **Yes** | Live mode locks after 10 or 30 minutes of inactivity; `Always` disables idle auto-lock until manual lock/quit. Demo stores the preference only. |
 | Settings persistence (`app.settings.v1`) | **Yes** | Theme, font size, scrollback, auto-lock (10/30/Always) and booleans round-trip through the vault. Live Settings draws Appearance, Terminal, Security (including Remember this device), Updates and About; master-password change is not exposed there yet. |
-| Workspace restore (`workspace.json`) | **Yes** | Tabs restore disconnected; active/secondary/split indices preserved; never auto-connects. |
-| Export v1 (encrypted + plaintext) | **Yes** | Real envelope; Qt GUI uses the native save dialog (default `Documents\CppTerm\<name>.cppterm`), headless tests write `Documents\CppTerm\<name>.cppterm`; new exports use the `.cppterm` extension while the `rustyterm-export` envelope format id and AAD are kept unchanged for interoperability with existing/RustyTerm exports; verified by decrypting in the E2E test. |
+| Workspace restore (`workspace.json`) | **Yes** | Tabs restore disconnected, including their host + identity (`identity_id`, with migrated-id/default fallbacks and one tab per host+user); active/secondary/split indices preserved; never auto-connects. |
+| Export v1 (encrypted + plaintext) | **Yes** | Real envelope; Qt GUI uses the native save dialog (default `Documents\CppTerm\<name>.cppterm`), headless tests write `Documents\CppTerm\<name>.cppterm`; new exports use the `.cppterm` extension while the `rustyterm-export` envelope format id and AAD are kept unchanged for interoperability with existing/RustyTerm exports. Host objects carry default-identity compatibility fields plus an `identities` array (username/auth/key fingerprint/password per user); verified by decrypting in the E2E test. |
 | Import wizard (preview / conflicts / apply) | **Partial** | Full interactive demo wizard; in live mode the wizard is shown but external-file import is not wired (the confirm path reports this instead of applying demo records). |
 | OpenSSH config import | **No** | Not ported. |
 | Ed25519 key generation | **Yes** | Valid OpenSSH `openssh-key-v1` armor verified by `ssh-keygen -y` / `-lf`; stored sealed in the vault. |
-| Key import / passphrase-protected generation | **No** | Live form shows an explanatory error; demo picker remains. Agent auth path exists in backend but is not covered by the E2E test. |
+| OpenSSH key import / passphrase-protected generation | **Yes / Partial** | Live keychain imports OpenSSH private-key files via the native file picker or scans `~/.ssh` (skips non-keys/`.pub`), derives key type/SHA256 fingerprint/public key and uses a matching sibling `.pub` comment; encrypted keys require a passphrase stored sealed in the vault. Duplicate fingerprint/name rejected; imported armor is verified decryptable in the E2E test. Passphrase-protected *generation* and legacy PEM/agent E2E remain unsupported. |
 
 ## SSH, terminal, SFTP, forwarding
 
@@ -67,7 +68,7 @@ UI (`src/ui`), application layer (`src/app`), models (`src/models`), persistence
 | Terminal mouse selection, multi-line paste confirm, remote tab titles | **No** | Ctrl+C / Ctrl+Shift+C copies the visible buffer; Ctrl+V / Ctrl+Shift+V pastes bracketed-aware. |
 | Snippet paste / run over SSH | **Yes** | Uses bracketed paste + Enter with optional confirm bar. |
 | SFTP browse / mkdir / rename / delete / upload / download | **Yes** | Upload/download write `<name>.part` then rename; verified against `dev_server`. |
-| SFTP progress streaming, cancel, replace prompt, worker-thread transfers | **No** | Transfers run synchronously on the UI thread and land in the queue as Done/Failed; the demo scene still animates its synthetic queue. |
+| SFTP async transfers, progress, cancel, OS file drop | **Yes** | Transfers run in worker sessions (own SSH connection) with throttled progress updates and cancel + `.part` cleanup; in-app row drag & drop and Explorer/Finder external drops upload to Remote; verified against `dev_server` (non-blocking queue time, Done, cancel). Overwrite prompt is still not implemented. |
 | Local port forwarding (`-L`) | **Yes** | Real TCP listener + direct-tcpip channel per client; start/stop synced with running rules. |
 | Dynamic SOCKS5 (`-D`) and remote (`-R`) forwarding | **No** | Stored/edited as vault metadata; starting them yields an explanatory toast. Auto-start on connect is not applied. |
 
@@ -80,14 +81,18 @@ UI (`src/ui`), application layer (`src/app`), models (`src/models`), persistence
 
 ## Verification
 
-- `tests/core_test.cpp` (`build-qt\core_test.exe`, CMake target `core_test`) -
-  vault/crypto/keychain/VT/JSON/updater/key-generation unit checks (153 checks).
+- `tests/core_test.cpp` (`build-qt\core_test.exe`, CMake target `core_test`) - vault/crypto/
+  keychain/VT/JSON/updater/key-generation/multi-identity host + v1→v2 migration unit checks
+  (283 checks).
+- `tests/key_import_test.cpp` (`build-qt\key_import_test.exe`) - OpenSSH private-key parsing and
+  `~/.ssh` scan checks (131 checks).
 - `tests/live_flow_test.cpp` (`build-qt\live_flow_qt_test.exe`) - headless E2E against the Rust
-  `dev_server` (74 checks), run by `scripts\test_qt.ps1`.
-- `tests/qt_ui_test.cpp` — real Qt window smoke test (raster: 38 checks; `--gl`: 14 checks):
+  `dev_server` (172 checks), run by `scripts\test_qt.ps1`.
+- `tests/qt_ui_test.cpp` - real Qt window smoke test (raster: 167 checks; `--gl`: 14 checks):
   hover repaint, mouse clicks, wheel scroll, I-beam cursor over inputs, Ctrl+K palette,
   overlay/toast entrance animations changing rendered pixels, typing, Backspace, Ctrl+V
-  clipboard, IME commit, Escape, Enter to open a host, and `QOpenGLWidget` framebuffer capture.
+  clipboard, IME commit, Escape, Enter to open a host, resize/layout, SFTP drag & drop,
+  multi-identity host editor/sidebar, key import form, and `QOpenGLWidget` framebuffer capture.
 - `qt_ui_test.exe --bench` / `--gl --bench` — on-screen paint cost for the raster and GL canvases.
 - `scripts\bench_qt.ps1` — reproducible footprint, paint, window and snapshot measurements.
 - Black-window diagnostics: `%TEMP%\cppterm-ui.log` records renderer, screen/DPR, canvas
@@ -100,20 +105,27 @@ The E2E harness drives the real `App`/`Ui` paint and dispatch paths headlessly a
 synthetic `dev_server` (127.0.0.1:2222, user `dev` / `devpass`, throwaway vault directory,
 master password `change-me-12345`):
 
-1. Onboarding creates a real vault; host editor adds `local-dev` with a sealed password.
-2. Keychain generates an Ed25519 key (armor decrypts from the vault).
+1. Onboarding creates a real vault; host editor adds one host (`local-dev`) with a sealed password.
+2. Keychain generates an Ed25519 key and imports an existing OpenSSH private-key file (armor
+   decrypts from the vault, duplicate fingerprint rejected).
 3. Snippet save persists through the live diff sync; Settings theme change persists.
-4. Connect → unknown-host-key prompt → Trust and connect → live PTY echo (`echo hello-from-cpp`).
+4. Connect → unknown-host-key prompt → Trust and connect → live PTY echo (`echo hello-from-cpp`);
+   clicking the same host row reuses the tab, a second user identity opens a new tab, and quick
+   connect adds a new identity to the existing host instead of duplicating it.
 5. Window resize updates grid rows/columns and sends PTY resize.
-6. Files dock opens live SFTP; real upload of `hello.txt` then download with matching content.
+6. Files dock opens live SFTP; async upload of `hello.txt`, download with matching content,
+   external file drop queues immediately and completes, and cancel keeps the row `Cancelled`.
 7. Port-forwarding rule with the local listener actually running.
 8. Encrypted export: envelope parses, Argon2id + XChaCha20-Poly1305 decrypt with the export
-   password, payload contains the host and its password.
+   password, payload contains the host, default compatibility fields and its `identities` array.
 9. Explicit lock clears the DEK (keeping a remembered device); wrong path rejected; unlock restores
    workspace with the tab disconnected; reconnect succeeds against the saved known host without
    another TOFU prompt; idle auto-lock fires after the configured timeout (Always never locks).
 
 Core unit checks (`tests/core_test.cpp`) cover vault create/unlock/wrong password/AAD tamper,
-master-password change, remembered-device unlock/remember/forget, settings roundtrip, Qt JSON/base64,
-auto-updater (release checks, Ed25519/SHA-256 verification, state, staging/apply/rollback),
-VT emulation and OpenSSH key generation. `ssh-keygen` independently validated the generated key.
+master-password change, remembered-device unlock/remember/forget, settings roundtrip,
+multi-identity save/validation/default normalization, v1→v2 migration (duplicate host merge,
+sealed blob preservation, forward remap), Qt JSON/base64, auto-updater (release checks,
+Ed25519/SHA-256 verification, state, staging/apply/rollback), VT emulation and OpenSSH key
+generation. `ssh-keygen` independently validated the generated key. `key_import_test.cpp` covers
+OpenSSH private-key parsing and `.ssh` scanning.

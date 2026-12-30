@@ -11,7 +11,7 @@
 
 constexpr const char* DEMO_PASSWORD = "demo";
 #ifndef CPPTERM_VERSION
-#define CPPTERM_VERSION "0.2.3"
+#define CPPTERM_VERSION "0.2.4"
 #endif
 constexpr const char* CURRENT_VERSION = CPPTERM_VERSION;
 constexpr float FILES_DOCK_MIN_W = 1100.0f;
@@ -78,23 +78,40 @@ struct LockedState {
 };
 
 struct HostErrors {
-    std::string label, hostname, port, username, key;
-    bool any() const {
-        return !label.empty() || !hostname.empty() || !port.empty() || !username.empty() || !key.empty();
-    }
+    std::string label, hostname, port;
+    bool any() const { return !label.empty() || !hostname.empty() || !port.empty(); }
+};
+
+struct HostIdentityDraft {
+    std::string id;  // existing identity id, or empty for a new identity
+    std::string username;
+    std::string auth = "password";  // "password" | "key" | "agent"
+    std::optional<std::string> keyId;
+    std::string
+        password;  // new plaintext (empty = keep existing / no password); never persisted in UI state after save
+    bool showPassword = false;
+    bool isDefault = false;
+    bool hasSavedPassword = false;  // existing password sealed in vault; hint "leave blank to keep"
+    std::string usernameError, keyError;
 };
 
 struct HostForm {
-    std::optional<std::string> editing;
-    std::string label, hostname, port = "22", username, password, tags, notes;
-    std::string auth = "password";
-    std::optional<std::string> keyId, groupId;
+    std::optional<std::string> editing;  // host id
+    std::string label, hostname, port = "22", tags, notes;
+    std::optional<std::string> groupId;
     std::string newGroup, groupError;
     bool favorite = false;
-    bool showPassword = false;
+    std::vector<HostIdentityDraft> identities;
+    int selectedIdentity = 0;
     HostErrors errors;
     bool confirmDelete = false;
     std::string actionError;
+};
+
+struct KeyImportCandidate {
+    std::string path, name, key_type, fingerprint_sha256;
+    bool encrypted = false;
+    bool already_imported = false;
 };
 
 enum class KeyForm { None, Generate, Import };
@@ -103,7 +120,11 @@ struct KeychainState {
     std::optional<std::string> selected;
     KeyForm form = KeyForm::None;
     std::string name, passphrase, keyText;
-    int importType = 0;
+    // Import form state
+    std::string importPath;
+    std::vector<KeyImportCandidate> importCandidates;
+    std::string importKeyType, importFingerprint, importPublicKey;
+    bool importEncrypted = false;
     std::string nameError, actionError;
     bool confirmRemove = false;
     bool returnToEditor = false;

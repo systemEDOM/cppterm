@@ -6,6 +6,7 @@
 #include <optional>
 #include <array>
 #include <cstdint>
+#include <map>
 #include "models/model.h"
 #include "core/json.h"
 #include "persistence/credential_store.h"
@@ -73,7 +74,11 @@ public:
     // Data access.
     bool loadAll(DemoData& out, std::string* err = nullptr);
     bool createGroup(const std::string& name, Group& out, std::string* err = nullptr);
-    bool saveHost(Host& host, const std::optional<std::string>& newPasswordPlain, std::string* err = nullptr);
+    // Saves the host and its full identity list atomically. newIdentityPasswords maps identity id ->
+    // plaintext password to seal/replace (only used when auth_method=="password"; empty/absent keeps
+    // the existing sealed password for an existing identity; new identity without plaintext has none).
+    bool saveHost(Host& host, const std::map<std::string, std::string>& newIdentityPasswords = {},
+                  std::string* err = nullptr);
     bool deleteHost(const std::string& id, std::string* err = nullptr);
     bool saveKey(SshKey& key, const std::string& privateKeyOpenSsh, const std::optional<std::string>& passphrasePlain,
                  bool isNew, std::string* err = nullptr);
@@ -106,6 +111,7 @@ private:
     bool unlocked_ = false;
     bool exec(const char* sql, std::string* err = nullptr);
     bool prepareSchema();
+    bool migrateHostsV1ToV2(std::string* err);
     bool loadMeta(std::string* err);
     bool readMetaRow();
     std::string readScalarText(const char* sql);

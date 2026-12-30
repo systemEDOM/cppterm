@@ -7,19 +7,22 @@ container or ORM: dependencies are passed manually and SQL lives in `src/persist
 
 ```text
 src/
-  models/     Domain data shapes, one header per entity (`host.h`, `group.h`, `ssh_key.h`,
-              `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` +
-              `demo_seed.cpp` for demo fixtures, `demo_terminal.*` for terminal/session state,
-              and `model.h` as an umbrella include. No SQL, no Qt UI.
+  models/     Domain data shapes, one header per entity (`host.h` with `Host` server +
+              `HostIdentity` per user, `group.h`, `ssh_key.h`, `known_host.h`, `snippet.h`,
+              `port_forward.h`, `file_entry.h`), `demo_data.h` + `demo_seed.cpp` for demo
+              fixtures, `demo_terminal.*` for terminal/session state, and `model.h` as an
+              umbrella include. No SQL, no Qt UI.
   persistence/ Persistence (plain SQL, no ORM):
-              `vault.{h,cpp}` (lifecycle, schema, password/lock/keychain, sealing),
-              `vault_read.cpp` (`loadAll`), `vault_hosts.cpp` (groups/hosts),
+              `vault.{h,cpp}` (lifecycle, schema v2, v1→v2 host/identity migration,
+              password/lock/keychain, sealing),
+              `vault_read.cpp` (`loadAll`), `vault_hosts.cpp` (groups/hosts/identities),
               `vault_keys.cpp` (SSH keys/known hosts), `vault_content.cpp`
               (snippets/forwards/settings), `vault_workspace.cpp` (AppPaths/workspace files),
               `vault_sql.{h,cpp}` (private `Stmt` RAII + shared helpers),
               `vault_crypto.{h,cpp}`, `credential_store.{h,cpp}`, `win_utf8.h`.
   core/       UI-agnostic engines and helpers: SSH/SFTP (libssh2), VT emulator, signed updater,
-              JSON helpers, shared ASCII/text helpers, WinSock/POSIX socket shim.
+              OpenSSH key import / `.ssh` scan (`key_import.*`), JSON helpers, shared ASCII/text
+              helpers, WinSock/POSIX socket shim.
   app/        Application layer: `App` state/controller, UI actions, live vault/SSH/SFTP wiring,
               workspace/settings state. Depends on models, persistence, core and platform contracts.
   ui/         Presentation: immediate-mode widgets, icons and every screen/overlay. Draws through

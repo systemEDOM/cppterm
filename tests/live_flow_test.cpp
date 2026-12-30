@@ -153,16 +153,34 @@ int main(int argc, char** argv) {
         CHECK_MSG(h.app.data.hosts.size() == 1, "expected 1 host after save");
         std::string hostId = h.app.data.hosts.empty() ? "" : h.app.data.hosts[0].id;
         CHECK(!hostId.empty());
+        std::string devIdentityId;
+        if (!h.app.data.hosts.empty()) {
+            const HostIdentity* ident = h.app.data.hosts[0].defaultIdentity();
+            CHECK_MSG(ident != nullptr, "expected default identity on saved host");
+            if (ident) {
+                devIdentityId = ident->id;
+                CHECK(ident->username == "dev");
+                CHECK(ident->is_default);
+            }
+        }
         {
             DemoData loaded;
             std::string err;
             CHECK(h.app.backend->vault.loadAll(loaded, &err));
             CHECK(loaded.hosts.size() == 1);
             if (!loaded.hosts.empty()) {
-                std::string pw;
-                CHECK(h.app.backend->vault.openSecretString("hosts", loaded.hosts[0].id, "password",
-                                                            loaded.hosts[0].password_sealed, pw));
-                CHECK(pw == "devpass");
+                const HostIdentity* ident = loaded.hosts[0].defaultIdentity();
+                CHECK_MSG(ident != nullptr, "expected default identity after reload");
+                if (ident) {
+                    devIdentityId = ident->id;
+                    CHECK(ident->username == "dev");
+                    CHECK(ident->auth_method == "password");
+                    CHECK(ident->is_default);
+                    std::string pw;
+                    CHECK(h.app.backend->vault.openSecretString("hosts", ident->id, "password", ident->password_sealed,
+                                                                pw));
+                    CHECK(pw == "devpass");
+                }
             }
         }
 
@@ -177,7 +195,6 @@ int main(int argc, char** argv) {
         if (!h.app.data.keys.empty()) {
             CHECK(h.app.data.keys[0].public_key.rfind("ssh-ed25519 ", 0) == 0);
             CHECK(h.app.data.keys[0].fingerprint_sha256.rfind("SHA256:", 0) == 0);
-            std::string wrongKey = h.app.data.keys[0].fingerprint_sha256;
             // Check generated private key is usable by libssh2: reload and decrypt.
             DemoData loaded;
             h.app.backend->vault.loadAll(loaded);
@@ -188,6 +205,75 @@ int main(int argc, char** argv) {
         }
         h.clickHit("overlay:close");
         CHECK(h.app.overlay == Overlay::None);
+
+        // 3b. Import an OpenSSH private key file (a fresh key pair) through the keychain import form.
+        {
+            SshKey importSource;
+            std::string importArmor;
+            CHECK_MSG(
+                cppterm::generateEd25519OpenSshKey("import-source", "import-source@test", importSource, importArmor),
+                "expected generated import armor");
+            std::string importPath = dir + "/imported_key";
+            {
+                std::ofstream f(fs::u8path(importPath), std::ios::binary | std::ios::trunc);
+                f.write(importArmor.data(), (std::streamsize)importArmor.size());
+                f.close();
+            }
+            h.app.dispatch("tool-keys");
+            h.frame();
+            CHECK(h.app.overlay == Overlay::Keychain);
+            CHECK(h.clickHit("key-form:import"));
+            h.app.keychain.importPath = importPath;
+            h.app.dispatch("key-form:pick-file");
+            h.frame();
+            CHECK_MSG(h.app.keychain.importFingerprint == importSource.fingerprint_sha256,
+                      "expected picked key fingerprint to match the import source key");
+            CHECK(h.app.keychain.importKeyType == "ssh-ed25519");
+            CHECK(!h.app.keychain.importEncrypted);
+            h.typeInto("keychain:name", "imported-key", true);
+            // The import form with preview is taller than the detail viewport; scroll the actions into view.
+            h.ui.scrollOffsets["keychain-detail"] = 200.0f;
+            h.frame();
+            CHECK(h.clickHit("keychain:submit-form"));
+            CHECK_MSG(h.app.data.keys.size() == 2, "expected imported key added to vault");
+            std::string importedKeyId = h.app.keychain.selected.value_or("");
+            const SshKey* imported = nullptr;
+            for (const auto& k : h.app.data.keys)
+                if (k.id == importedKeyId)
+                    imported = &k;
+            CHECK_MSG(imported != nullptr, "expected imported key selected after save");
+            if (imported) {
+                CHECK(imported->fingerprint_sha256 == importSource.fingerprint_sha256);
+                CHECK(imported->key_type == "ssh-ed25519");
+                CHECK(!imported->has_passphrase);
+                DemoData loaded;
+                h.app.backend->vault.loadAll(loaded);
+                const SshKey* stored = nullptr;
+                for (const auto& k : loaded.keys)
+                    if (k.id == importedKeyId)
+                        stored = &k;
+                CHECK(stored != nullptr);
+                if (stored) {
+                    std::string armor;
+                    CHECK(h.app.backend->vault.openSecretString("ssh_keys", stored->id, "private_key",
+                                                                stored->private_key_sealed, armor));
+                    CHECK(armor == importArmor);
+                }
+            }
+            // Duplicate fingerprint is rejected.
+            CHECK(h.clickHit("key-form:import"));
+            h.app.keychain.importPath = importPath;
+            h.app.dispatch("key-form:pick-file");
+            h.frame();
+            h.typeInto("keychain:name", "dup-key", true);
+            h.ui.scrollOffsets["keychain-detail"] = 200.0f;
+            h.frame();
+            CHECK(h.clickHit("keychain:submit-form"));
+            CHECK_MSG(!h.app.keychain.actionError.empty(), "expected duplicate key import rejected");
+            CHECK_MSG(h.app.data.keys.size() == 2, "expected duplicate import not to add a key");
+            h.clickHit("overlay:close");
+            CHECK(h.app.overlay == Overlay::None);
+        }
 
         // 4. Snippet save via UI handler -> persisted by live diff.
         h.app.dispatch("tool-snippets");
@@ -256,6 +342,81 @@ int main(int argc, char** argv) {
             DemoData loaded;
             h.app.backend->vault.loadAll(loaded);
             CHECK(loaded.known_hosts.size() == 1);
+            // Same user on the same host reuses the existing tab.
+            CHECK(h.clickHit("host-row:" + hostId));
+            CHECK_MSG(h.app.tabs.size() == 1, "clicking host-row should reuse the existing tab");
+            CHECK_MSG(h.app.activeTab && *h.app.activeTab == tabId, "reused tab should stay active");
+            // Add a second user to the same host through the host editor.
+            CHECK(h.clickHit("host-edit:" + hostId));
+            CHECK_MSG(h.app.overlay == Overlay::HostEditor, "expected host editor for host edit");
+            CHECK(h.clickHit("host-editor:identity-add"));
+            h.typeInto("host-editor:username", "dev2");
+            h.typeInto("host-editor:password", "devpass");
+            CHECK(h.clickHit("host-editor:save"));
+            CHECK_MSG(h.app.overlay == Overlay::None, "host editor should close after saving second user");
+            CHECK_MSG(h.app.data.hosts.size() == 1, "adding a user must not create another host");
+            CHECK_MSG(h.app.data.hosts.size() == 1 && h.app.data.hosts[0].identities.size() == 2,
+                      "expected 2 identities on the host");
+            const HostIdentity* dev2Ident =
+                h.app.data.hosts.empty() ? nullptr : h.app.data.hosts[0].identityByUsername("dev2");
+            CHECK_MSG(dev2Ident != nullptr, "expected dev2 identity saved");
+            const HostIdentity* devDef = h.app.data.hosts.empty() ? nullptr : h.app.data.hosts[0].defaultIdentity();
+            CHECK_MSG(devDef && devDef->username == "dev" && devDef->id == devIdentityId,
+                      "default identity should stay dev");
+            if (dev2Ident) {
+                std::string dev2Id = dev2Ident->id;
+                DemoData loaded2;
+                h.app.backend->vault.loadAll(loaded2);
+                if (!loaded2.hosts.empty()) {
+                    const HostIdentity* storedDev = loaded2.hosts[0].identityById(devIdentityId);
+                    const HostIdentity* storedDev2 = loaded2.hosts[0].identityByUsername("dev2");
+                    CHECK(storedDev != nullptr && storedDev2 != nullptr);
+                    std::string pw1, pw2;
+                    if (storedDev) {
+                        CHECK(h.app.backend->vault.openSecretString("hosts", storedDev->id, "password",
+                                                                    storedDev->password_sealed, pw1));
+                        CHECK(pw1 == "devpass");
+                    }
+                    if (storedDev2) {
+                        CHECK(h.app.backend->vault.openSecretString("hosts", storedDev2->id, "password",
+                                                                    storedDev2->password_sealed, pw2));
+                        CHECK(pw2 == "devpass");
+                    }
+                }
+                h.app.dispatch("host-identity:" + hostId + ":" + dev2Id);
+                h.frame();
+                CHECK_MSG(h.app.tabs.size() == 2, "second identity should open a second tab");
+                int dev2TabId = -1;
+                for (auto& t : h.app.tabs)
+                    if (t.profile.identity_id && *t.profile.identity_id == dev2Id) {
+                        dev2TabId = t.id;
+                        CHECK(t.profile.username == "dev2");
+                        CHECK(t.profile.host_id && *t.profile.host_id == hostId);
+                    }
+                CHECK_MSG(dev2TabId >= 0, "expected tab bound to dev2 identity");
+                CHECK_MSG(h.app.activeTab && dev2TabId >= 0 && *h.app.activeTab == dev2TabId,
+                          "new identity tab should be active");
+                // dev_server may reject dev2; let the attempt settle without requiring Connected.
+                h.waitFor(
+                    [&]() {
+                        for (auto& t : h.app.tabs)
+                            if (t.profile.identity_id && *t.profile.identity_id == dev2Id)
+                                return t.status == ConnStatus::Connected || t.status == ConnStatus::Failed;
+                        return true;
+                    },
+                    5.0);
+                // Clicking the host row reuses the default dev tab and keeps both tabs.
+                CHECK(h.clickHit("host-row:" + hostId));
+                CHECK_MSG(h.app.tabs.size() == 2, "switching to default user must keep both tabs");
+                CHECK_MSG(h.app.activeTab && *h.app.activeTab == tabId,
+                          "host-row should activate the default identity tab again");
+                if (dev2TabId >= 0) {
+                    h.app.closeTab(dev2TabId, true);
+                    h.frame();
+                }
+                CHECK_MSG(h.app.tabs.size() == 1 && h.app.tabs[0].id == tabId,
+                          "expected only the dev tab after closing dev2 tab");
+            }
             // 7. Type a command in the live shell and verify echoed output.
             h.frame();
             h.clickHit("terminal:" + std::to_string(tabId));
@@ -468,6 +629,30 @@ int main(int argc, char** argv) {
             h.H = 800;
         }
 
+        // 8b. Quick connect adds a new user identity to the existing host instead of a duplicate host.
+        {
+            size_t beforeIdents = h.app.data.hosts.empty() ? 0 : h.app.data.hosts[0].identities.size();
+            h.app.dispatch("quick-connect:ops@127.0.0.1:2222");
+            h.frame();
+            CHECK_MSG(h.app.data.hosts.size() == 1, "quick connect must not create a duplicate host");
+            CHECK_MSG(!h.app.data.hosts.empty() && h.app.data.hosts[0].identities.size() == beforeIdents + 1,
+                      "quick connect should add a new identity to the existing host");
+            if (connected)
+                CHECK_MSG(h.app.data.hosts.size() == 1 && h.app.data.hosts[0].identities.size() == 3,
+                          "expected 3 identities after quick connect added ops");
+            CHECK_MSG(h.app.overlay == Overlay::HostEditor,
+                      "quick connect should open the host editor for the new user");
+            if (h.app.overlay == Overlay::HostEditor && !h.app.hostForm.identities.empty()) {
+                int sel = h.app.hostForm.selectedIdentity;
+                CHECK(sel >= 0 && sel < (int)h.app.hostForm.identities.size());
+                if (sel >= 0 && sel < (int)h.app.hostForm.identities.size())
+                    CHECK(h.app.hostForm.identities[(size_t)sel].username == "ops");
+            }
+            h.app.dispatch("overlay:close");
+            h.frame();
+            CHECK(h.app.overlay == Overlay::None);
+        }
+
         // 9. Real local forwarding rule start/stop (auto-created in vault via UI command, then started).
         {
             h.app.dispatch("tool-forwards");
@@ -544,7 +729,21 @@ int main(int argc, char** argv) {
             if (!hosts.isEmpty()) {
                 const QJsonObject host = hosts.at(0).toObject();
                 CHECK(cppterm::json::strOr(host, "label") == "local-dev");
+                CHECK(cppterm::json::strOr(host, "username") == "dev");
                 CHECK(cppterm::json::strOr(host, "password") == "devpass");
+                const QJsonArray idents = host.value("identities").toArray();
+                CHECK_MSG(idents.size() >= 1, "expected identities array in export");
+                bool foundDev = false;
+                for (const QJsonValue& iv : idents) {
+                    const QJsonObject io = iv.toObject();
+                    if (cppterm::json::strOr(io, "username") == "dev") {
+                        foundDev = true;
+                        CHECK(cppterm::json::boolOr(io, "is_default", false));
+                        CHECK(cppterm::json::strOr(io, "auth_method") == "password");
+                        CHECK(cppterm::json::strOr(io, "password") == "devpass");
+                    }
+                }
+                CHECK_MSG(foundDev, "expected dev identity in export identities array");
             }
             std::error_code ec2;
             fs::remove(fs::u8path(h.app.ie.exportPath), ec2);
@@ -563,13 +762,16 @@ int main(int argc, char** argv) {
         CHECK_MSG(h.app.tabs.size() == 1, "expected workspace tab restored");
         if (!h.app.tabs.empty()) {
             CHECK(h.app.tabs[0].status == ConnStatus::Disconnected);
+            CHECK_MSG(h.app.tabs[0].profile.username == "dev", "restored tab should use dev identity");
+            CHECK_MSG(h.app.tabs[0].profile.identity_id && *h.app.tabs[0].profile.identity_id == devIdentityId,
+                      "restored tab should keep the dev identity id");
             int rid = h.app.tabs[0].id;
             h.clickHit("live-reconnect:" + std::to_string(rid));
             bool reconnected =
                 h.waitFor([&]() { return !h.app.tabs.empty() && h.app.tabs[0].status == ConnStatus::Connected; }, 10.0);
             CHECK_MSG(reconnected, "expected reconnect using saved known host (no TOFU)");
         }
-        CHECK(h.app.data.hosts.size() == 1 && h.app.data.keys.size() == 1 && h.app.data.snippets.size() == 1 &&
+        CHECK(h.app.data.hosts.size() == 1 && h.app.data.keys.size() == 2 && h.app.data.snippets.size() == 1 &&
               h.app.data.forwards.size() == 1);
         CHECK(cppterm::json::strOr(h.app.backend->vault.loadSettingsJson(), "theme") == "light");
 

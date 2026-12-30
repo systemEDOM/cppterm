@@ -840,6 +840,262 @@ int main(int argc, char** argv) {
         st.dispatch("layout:terminal");
         canvas->repaint();
         check(st.view == MainView::Terminal && !st.filesDock, "layout:terminal command restores terminal only");
+
+        // ================= Host identities, multi-user editor and key import =================
+        // ---- Sidebar identity expansion + per-user tabs ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        {
+            Host* prod = st.hostByLabel("prod-web-01");
+            check(prod && prod->identities.size() == 2, "workspace host prod-web-01 has two identities");
+            if (prod) {
+                const std::string hid = prod->id;
+                const HostIdentity* defIdent = prod->defaultIdentity();
+                const HostIdentity* rootIdent = prod->identityByUsername("root");
+                check(defIdent && defIdent->username == "deploy" && defIdent->is_default,
+                      "prod-web-01 default identity is deploy");
+                check(rootIdent && rootIdent->username == "root" && !rootIdent->is_default,
+                      "prod-web-01 also has a non-default root identity");
+                if (defIdent && rootIdent) {
+                    const std::string deployIdentId = defIdent->id;
+                    const std::string rootIdentId = rootIdent->id;
+                    check(hasHit(ui, "host-identities:" + hid), "multi-user host exposes an identities chevron hit");
+                    check(!hasHit(ui, "host-identity:" + hid + ":" + deployIdentId) &&
+                              !hasHit(ui, "host-identity:" + hid + ":" + rootIdentId),
+                          "identity rows are hidden until the host is expanded");
+                    QPoint chev = centerOf(ui, "host-identities:" + hid);
+                    QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, chev);
+                    QTest::qWait(20);
+                    canvas->repaint();
+                    check(st.expandedHosts.count(hid) == 1, "clicking the chevron expands the host identities");
+                    QPoint deployRow = centerOf(ui, "host-identity:" + hid + ":" + deployIdentId);
+                    QPoint rootRow = centerOf(ui, "host-identity:" + hid + ":" + rootIdentId);
+                    check(deployRow != QPoint(-1, -1) && rootRow != QPoint(-1, -1) && rootRow.y() > deployRow.y(),
+                          "expanded host lists the deploy and root identity rows");
+                    const size_t tabsBefore = st.tabs.size();
+                    Tab* deployTab = st.terminalTabForIdentity(hid, "deploy");
+                    const int deployTabId = deployTab ? deployTab->id : -1;
+                    check(deployTabId >= 0 && st.activeTab.value_or(-1) == deployTabId,
+                          "workspace starts with the deploy session active");
+                    // Opening the host row activates the existing default (deploy) session.
+                    QPoint hostRow = centerOf(ui, "host-row:" + hid);
+                    QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, hostRow);
+                    QTest::qWait(20);
+                    check(st.tabs.size() == tabsBefore && st.activeTab.value_or(-1) == deployTabId,
+                          "opening the host row reuses the existing deploy tab");
+                    // Root opens its own tab on the same host.
+                    canvas->repaint();
+                    rootRow = centerOf(ui, "host-identity:" + hid + ":" + rootIdentId);
+                    QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, rootRow);
+                    QTest::qWait(20);
+                    Tab* rootTab = st.terminalTabForIdentity(hid, "root");
+                    check(st.tabs.size() == tabsBefore + 1 && rootTab && rootTab->profile.username == "root" &&
+                              rootTab->profile.host_id && *rootTab->profile.host_id == hid,
+                          "clicking the root identity opens a separate session tab for the same host");
+                    check(rootTab && rootTab->profile.identity_id && *rootTab->profile.identity_id == rootIdentId,
+                          "the new session profile records the chosen identity id");
+                    check(rootTab && st.activeTab.value_or(-1) == rootTab->id, "the new root session becomes active");
+                    const int rootTabId = rootTab ? rootTab->id : -1;
+                    // The deploy identity row reuses the original deploy tab (no duplicate session).
+                    canvas->repaint();
+                    deployRow = centerOf(ui, "host-identity:" + hid + ":" + deployIdentId);
+                    QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, deployRow);
+                    QTest::qWait(20);
+                    check(st.tabs.size() == tabsBefore + 1 && st.activeTab.value_or(-1) == deployTabId,
+                          "clicking the deploy identity reuses the existing deploy tab");
+                    // Clean up the extra tab and collapse the identity list.
+                    if (rootTabId >= 0)
+                        st.dispatch("tab-close:" + std::to_string(rootTabId));
+                    canvas->repaint();
+                    check(st.tabs.size() == tabsBefore && !st.terminalTabForIdentity(hid, "root"),
+                          "closing the extra tab leaves only the deploy session");
+                    QPoint chev2 = centerOf(ui, "host-identities:" + hid);
+                    QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, chev2);
+                    QTest::qWait(20);
+                    canvas->repaint();
+                    check(st.expandedHosts.count(hid) == 0, "clicking the chevron again collapses the identities");
+                    check(!hasHit(ui, "host-identity:" + hid + ":" + rootIdentId),
+                          "collapsed host hides its identity rows again");
+                }
+            }
+        }
+
+        // ---- Multi-user host editor: add user, type username, set default, remove, save ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        {
+            Host* prod = st.hostByLabel("prod-web-01");
+            if (prod) {
+                const std::string hid = prod->id;
+                const HostIdentity* depBefore = prod->identityByUsername("deploy");
+                const std::string deployIdBefore = depBefore ? depBefore->id : "";
+                const int64_t deployStampBefore = depBefore ? depBefore->created_at : 0;
+                st.dispatch("host-edit:" + hid);
+                canvas->repaint();
+                check(st.overlay == Overlay::HostEditor && st.hostForm.identities.size() == 2 &&
+                          st.hostForm.selectedIdentity == 0 && st.hostForm.identities[0].username == "deploy" &&
+                          st.hostForm.identities[0].isDefault && st.hostForm.identities[1].username == "root" &&
+                          !st.hostForm.identities[1].isDefault,
+                      "host editor loads one draft per identity with the default selected");
+                check(hasHit(ui, "host-editor:identity:0") && hasHit(ui, "host-editor:identity:1") &&
+                          hasHit(ui, "host-editor:identity-add") && hasHit(ui, "host-editor:save"),
+                      "multi-user editor exposes identity chips, Add user and Save hits");
+                QPoint addUser = centerOf(ui, "host-editor:identity-add");
+                QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, addUser);
+                QTest::qWait(20);
+                canvas->repaint();
+                check(st.hostForm.identities.size() == 3 && st.hostForm.selectedIdentity == 2,
+                      "Add user appends a draft and selects it");
+                QPoint unameField = centerOf(ui, "host-editor:username");
+                check(unameField != QPoint(-1, -1), "the selected identity username field has a hit");
+                QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, unameField);
+                QTest::qWait(10);
+                canvas->setFocus();
+                QTest::keyClicks(canvas.get(), "ops");
+                QTest::qWait(20);
+                check(st.hostForm.identities.size() == 3 && st.hostForm.identities[2].username == "ops",
+                      "typing edits the selected identity draft");
+                canvas->repaint();
+                QPoint setDefault = centerOf(ui, "host-editor:identity-default");
+                check(setDefault != QPoint(-1, -1), "a non-default user exposes the Set default action");
+                QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, setDefault);
+                QTest::qWait(20);
+                check(st.hostForm.identities[2].isDefault && !st.hostForm.identities[0].isDefault &&
+                          !st.hostForm.identities[1].isDefault,
+                      "Set default moves the default flag to the selected user");
+                st.dispatch("host-editor:identity-add");
+                check(st.hostForm.identities.size() == 4 && st.hostForm.selectedIdentity == 3,
+                      "Add user again appends a fourth empty draft");
+                st.dispatch("host-editor:identity-remove");
+                check(st.hostForm.identities.size() == 3 && st.hostForm.selectedIdentity == 2,
+                      "Remove user drops the selected draft and clamps the selection");
+                st.dispatch("host-editor:save");
+                canvas->repaint();
+                Host* saved = st.hostById(hid);
+                HostIdentity* dep = saved ? saved->identityByUsername("deploy") : nullptr;
+                HostIdentity* rt = saved ? saved->identityByUsername("root") : nullptr;
+                HostIdentity* ops = saved ? saved->identityByUsername("ops") : nullptr;
+                check(st.overlay == Overlay::None && saved && saved->identities.size() == 3 && dep && rt && ops,
+                      "saving the host persists all three identities and closes the editor");
+                check(ops && ops->is_default && dep && !dep->is_default && rt && !rt->is_default,
+                      "the saved host keeps exactly one default identity (ops)");
+                check(dep && dep->id == deployIdBefore && dep->created_at == deployStampBefore,
+                      "editing preserves existing identity ids and timestamps");
+            }
+        }
+
+        // ---- Duplicate username (case-insensitive) is rejected, host unchanged ----
+        st.applyScene("workspace");
+        {
+            Host* prod = st.hostByLabel("prod-web-01");
+            const std::string hid = prod ? prod->id : "";
+            if (prod) {
+                st.dispatch("host-edit:" + hid);
+                st.dispatch("host-editor:identity-add");
+                st.hostForm.identities[2].username = "ROOT";
+                st.dispatch("host-editor:save");
+                check(st.overlay == Overlay::HostEditor && st.hostForm.identities.size() == 3 &&
+                          st.hostForm.selectedIdentity == 2 &&
+                          st.hostForm.identities[2].usernameError == "Each user can appear only once on this host.",
+                      "duplicate username (case-insensitive) selects the draft and reports the error");
+                check(st.hostById(hid) && st.hostById(hid)->identities.size() == 2,
+                      "failed validation leaves the saved host unchanged");
+                st.dispatch("overlay:close");
+            }
+        }
+
+        // ---- New host: duplicate server rejected; multi-user new host saves ----
+        st.applyScene("workspace");
+        {
+            const size_t hostsBefore = st.data.hosts.size();
+            st.dispatch("new-host");
+            check(st.overlay == Overlay::HostEditor && st.hostForm.identities.size() == 1 &&
+                      st.hostForm.identities[0].isDefault,
+                  "new host editor starts with one default user draft");
+            st.hostForm.label = "prod-web-01-second";
+            st.hostForm.hostname = "10.24.8.11";
+            st.hostForm.port = "22";
+            st.hostForm.identities[0].username = "deploy";
+            st.dispatch("host-editor:save");
+            check(st.overlay == Overlay::HostEditor &&
+                      st.hostForm.actionError ==
+                          "A host with 10.24.8.11:22 already exists (prod-web-01). Edit that host to add another "
+                          "user." &&
+                      st.data.hosts.size() == hostsBefore,
+                  "a second host for the same server is rejected with an actionable message");
+            st.hostForm.label = "build-agent-09";
+            st.hostForm.hostname = "10.24.99.9";
+            st.hostForm.port = "2200";
+            st.hostForm.identities[0].username = "deploy";
+            st.dispatch("host-editor:identity-add");
+            st.hostForm.identities[1].username = "ops";
+            st.dispatch("host-editor:save");
+            Host* added = st.hostByLabel("build-agent-09");
+            check(st.overlay == Overlay::None && added && added->port == 2200 && added->identities.size() == 2 &&
+                      added->identities[0].username == "deploy" && added->identities[1].username == "ops" &&
+                      added->identities[0].is_default && !added->identities[1].is_default,
+                  "a new host saves multiple users with exactly one default identity");
+        }
+
+        // ---- Keychain import form: choose/scan controls, candidate pick, error and cancel ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        {
+            st.dispatch("tool-keys");
+            canvas->repaint();
+            QPoint importTab = centerOf(ui, "key-form:import");
+            check(st.overlay == Overlay::Keychain && importTab != QPoint(-1, -1),
+                  "keychain exposes the Import key tab");
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, importTab);
+            QTest::qWait(20);
+            canvas->repaint();
+            check(st.keychain.form == KeyForm::Import, "clicking Import key opens the import form");
+            check(hasHit(ui, "key-form:pick-file") && hasHit(ui, "key-form:scan-ssh"),
+                  "import form exposes Choose private key and Scan ~/.ssh buttons");
+            // Scroll the detail column to the bottom so the submit row is visible on short windows too.
+            ui.scrollOffsets["keychain-detail"] = 10000.0f;
+            canvas->repaint();
+            check(hasHit(ui, "keychain:name") && hasHit(ui, "keychain:passphrase") &&
+                      hasHit(ui, "keychain:submit-form"),
+                  "import form exposes name, passphrase and Import key controls");
+            ui.scrollOffsets["keychain-detail"] = 0.0f;
+            canvas->repaint();
+            // Pick a scanned candidate from the list.
+            KeyImportCandidate cand;
+            cand.path = "C:/fake/ssh/id_ui_test";
+            cand.name = "id_ui_test";
+            cand.key_type = "ssh-ed25519";
+            cand.fingerprint_sha256 = "SHA256:uiTestFakeFingerprint000000000000000000000000";
+            cand.encrypted = true;
+            cand.already_imported = false;
+            st.keychain.importCandidates = {cand};
+            canvas->repaint();
+            QPoint candRow = centerOf(ui, "key-import-pick:0");
+            check(candRow != QPoint(-1, -1), "scanned candidates render as clickable rows");
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, candRow);
+            QTest::qWait(20);
+            canvas->repaint();
+            check(st.keychain.importPath == cand.path && st.keychain.importKeyType == "ssh-ed25519" &&
+                      st.keychain.importFingerprint == cand.fingerprint_sha256 && st.keychain.importEncrypted &&
+                      st.keychain.name == "id_ui_test" && st.keychain.actionError.empty(),
+                  "picking a candidate fills the import preview and key name");
+            // An unreadable key file reports an error and clears any stale preview.
+            st.keychain.importPath = "C:/definitely/missing/cppterm-id_test";
+            st.dispatch("key-form:pick-file");
+            check(!st.keychain.actionError.empty() && st.keychain.importFingerprint.empty() &&
+                      st.keychain.importKeyType.empty() && st.keychain.importPublicKey.empty() &&
+                      !st.keychain.importEncrypted,
+                  "choosing an unreadable key file reports an error and clears the preview");
+            // Cancel clears the form state.
+            st.dispatch("key-form:cancel");
+            check(st.keychain.form == KeyForm::None && st.keychain.importPath.empty() &&
+                      st.keychain.importCandidates.empty() && st.keychain.importFingerprint.empty() &&
+                      st.keychain.actionError.empty(),
+                  "Cancel clears the import form and its candidates");
+            st.dispatch("overlay:close");
+            canvas->repaint();
+            check(st.overlay == Overlay::None, "keychain closes cleanly after the import test");
+        }
     } else {
         // GPU-backed canvas: verify a real GL context renders the UI and reacts to input/animation.
         check(dynamic_cast<cppterm::qt::GlCanvas*>(canvas.get()) != nullptr, "GL canvas instantiated");

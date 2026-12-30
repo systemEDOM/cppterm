@@ -190,14 +190,27 @@ void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
     }
 
     // Build flat list of draw items to measure total height for scrolling.
+    // kind: 0 = group header, 1 = host row, 2 = identity sub-row (shown for expanded multi-user hosts)
     struct Item {
         int kind;
         const Host* host;
+        const HostIdentity* ident;
         std::string text;
         int count;
     };
+    auto itemHeight = [](int kind) {
+        return kind == 0 ? 31.0f : kind == 2 ? 30.0f : 52.0f;
+    };
     std::vector<Item> items;
     int shown = 0;
+    auto appendHost = [&](const Host* host) {
+        items.push_back({1, host, nullptr, "", 0});
+        ++shown;
+        if (host->identities.size() > 1 && app.expandedHosts.count(host->id)) {
+            for (const auto& ident : host->identities)
+                items.push_back({2, host, &ident, "", 0});
+        }
+    };
     for (auto& gr : app.data.groups) {
         std::vector<const Host*> hs;
         for (auto& host : app.data.hosts)
@@ -205,11 +218,9 @@ void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
                 hs.push_back(&host);
         if (hs.empty())
             continue;
-        items.push_back({0, nullptr, gr.name, (int)hs.size()});
-        for (auto* host : hs) {
-            items.push_back({1, host, "", 0});
-            ++shown;
-        }
+        items.push_back({0, nullptr, nullptr, gr.name, (int)hs.size()});
+        for (auto* host : hs)
+            appendHost(host);
     }
     {
         std::vector<const Host*> hs;
@@ -217,11 +228,9 @@ void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
             if (!host.group_id && matches(host))
                 hs.push_back(&host);
         if (!hs.empty()) {
-            items.push_back({0, nullptr, "Ungrouped", (int)hs.size()});
-            for (auto* host : hs) {
-                items.push_back({1, host, "", 0});
-                ++shown;
-            }
+            items.push_back({0, nullptr, nullptr, "Ungrouped", (int)hs.size()});
+            for (auto* host : hs)
+                appendHost(host);
         }
     }
     if (shown == 0) {
@@ -240,7 +249,7 @@ void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
     // total height with padding 8, gap 2
     float contentH = 16.0f;
     for (size_t i = 0; i < items.size(); ++i) {
-        contentH += items[i].kind == 0 ? 31.0f : 52.0f;
+        contentH += itemHeight(items[i].kind);
         if (i + 1 < items.size())
             contentH += 2.0f;
     }
@@ -256,7 +265,77 @@ void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
             std::string cnt = std::to_string(it.count);
             g.drawText(Rect(hr.x + wInner - 50.0f, hr.y, 50.0f, 17.0f), cnt, ts::MONO_MICRO, tsb.faint, HAlign::Right,
                        VAlign::Middle);
-            rowY += 31.0f + 2.0f;
+            rowY += itemHeight(0) + 2.0f;
+            continue;
+        }
+        if (it.kind == 2) {
+            // Compact identity sub-row under an expanded multi-user host.
+            const Host& host = *it.host;
+            const HostIdentity& ident = *it.ident;
+            Rect r(x + 22.0f, rowY, wInner - 22.0f, 30.0f);
+            std::string rid = "host-identity:" + host.id + ":" + ident.id;
+            bool hover = ui.isHot(rid), press = ui.isActive(rid);
+            Tab* identTab = app.terminalTabForIdentity(host.id, ident.username);
+            bool open = identTab != nullptr;
+            bool conn = identTab && identTab->status == ConnStatus::Connected;
+            bool connct = identTab && (identTab->status == ConnStatus::Connecting ||
+                                       identTab->status == ConnStatus::WaitingHostKey);
+            Tab* ft = app.focusedTab();
+            bool focusedHere = ft && ft->profile.host_id && *ft->profile.host_id == host.id &&
+                               equalsIgnoreCase(trim(ft->profile.username), trim(ident.username));
+            Color fill = Color::transparent(), border = Color::transparent();
+            if (focusedHere) {
+                fill = press ? tsb.accent.withA(0.26f) : hover ? tsb.accent.withA(0.18f) : tsb.accent_soft;
+                border = tsb.accent_line;
+            } else if (open) {
+                fill = press ? tsb.press : hover ? tsb.hover : tsb.raised;
+            } else if (press)
+                fill = tsb.press;
+            else if (hover)
+                fill = tsb.hover;
+            if (fill.a > 0)
+                g.fillRound(r, metrics::R_SM, fill);
+            if (border.a > 0)
+                g.strokeRound(r, metrics::R_SM, border, 1.0f);
+            if (focusedHere)
+                g.fillRound(Rect(r.x, r.y + 7.0f, 2.0f, r.h - 14.0f), 1.0f, tsb.accent);
+            float dcx = r.x + 8.0f + 4.0f, dcy = r.cy();
+            if (conn)
+                g.fillCircle(dcx, dcy, 3.5f, tsb.success);
+            else if (connct)
+                g.fillCircle(dcx, dcy, 3.5f, tsb.accent);
+            else {
+                g.fillCircle(dcx, dcy, 3.0f, tsb.bg);
+                g.strokeCircle(dcx, dcy, 2.5f, tsb.faint, 1.25f);
+            }
+            float tx = r.x + 8.0f + 8.0f + 6.0f;
+            float right = r.r() - 8.0f;
+            if (ident.is_default) {
+                float bw = widgets::badgeWidth(g, "default");
+                widgets::drawBadge(g, right - bw, r.cy() - 10.0f, "default", BadgeTone::Accent, tsb);
+                right -= bw + 6.0f;
+            }
+            std::string authLabel = ident.auth_method == "agent" ? "agent"
+                                    : ident.auth_method == "key" ? "key: " + app.data.keyName(ident.key_id)
+                                                                 : "password";
+            float authW = 0.0f;
+            float userAvail = right - tx;
+            if (userAvail > 40.0f) {
+                float authFull = g.textWidth(authLabel, ts::MONO_MICRO);
+                float room = std::min(authFull, std::min(110.0f, userAvail - 44.0f - 8.0f));
+                if (room >= 34.0f)
+                    authW = room;
+            }
+            float userW = std::max(0.0f, right - tx - (authW > 0.0f ? authW + 8.0f : 0.0f));
+            g.drawText(Rect(tx, r.y, userW, r.h), ident.username, ts::SMALL_MEDIUM,
+                       focusedHere ? tsb.text : tsb.text_soft, HAlign::Left, VAlign::Middle,
+                       (unsigned)TextFlags::Ellipsis);
+            if (authW > 0.0f) {
+                g.drawText(Rect(right - authW, r.y, authW, r.h), authLabel, ts::MONO_MICRO, tsb.muted, HAlign::Right,
+                           VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+            }
+            hitClipped(ui, rid, r, view);
+            rowY += itemHeight(2) + 2.0f;
             continue;
         }
         const Host& host = *it.host;
@@ -295,26 +374,36 @@ void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
             g.fillCircle(dcx, dcy, 4.0f, tsb.bg);
             g.strokeCircle(dcx, dcy, 3.25f, tsb.faint, 1.5f);
         }
-        // text
+        // text (subtitle shows the default identity)
+        const bool multi = host.identities.size() > 1;
+        const bool expanded = multi && app.expandedHosts.count(host.id) > 0;
+        const HostIdentity* hostIdent = host.defaultIdentity();
         float tx = r.x + 6.0f + 12.0f + 8.0f;
-        float textW = r.w - (tx - r.x) - 60.0f;
+        float textW = r.w - (tx - r.x) - 60.0f - (multi ? 24.0f : 0.0f);
         g.drawText(Rect(tx, r.y + 8.0f, textW, ts::BODY_MEDIUM.lh), host.label, ts::BODY_MEDIUM, tsb.text, HAlign::Left,
                    VAlign::Middle, (unsigned)TextFlags::Ellipsis);
-        g.drawText(Rect(tx, r.y + 27.0f, textW, ts::MONO_MICRO.lh), hostTarget(host.hostname, host.port, host.username),
-                   ts::MONO_MICRO, tsb.muted, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
-        // star / edit buttons
+        g.drawText(Rect(tx, r.y + 27.0f, textW, ts::MONO_MICRO.lh),
+                   hostTarget(host.hostname, host.port, hostIdent ? hostIdent->username : ""), ts::MONO_MICRO,
+                   tsb.muted, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+        // star / edit buttons (+ identities chevron for multi-user hosts)
         Rect starR(r.r() - 4.0f - 26.0f - 26.0f, r.cy() - 13.0f, 26.0f, 26.0f);
         Rect editR(r.r() - 4.0f - 26.0f, r.cy() - 13.0f, 26.0f, 26.0f);
+        Rect chevR(starR.x - 24.0f, r.cy() - 13.0f, 24.0f, 26.0f);
+        if (multi)
+            widgets::iconBtn(ui, "host-identities:" + host.id, chevR, expanded ? Icon::ChevronDown : Icon::ChevronRight,
+                             IconBtnKind::Ghost, tsb, 14.0f);
         widgets::iconBtn(ui, "host-star:" + host.id, starR, host.favorite ? Icon::StarFill : Icon::Star,
                          IconBtnKind::Ghost, tsb, 15.0f);
         if (host.favorite)
             drawIcon(g, Icon::StarFill, Rect(starR.x + 5.5f, starR.y + 5.5f, 15.0f, 15.0f), tsb.accent_text);
         widgets::iconBtn(ui, "host-edit:" + host.id, editR, Icon::Pencil, IconBtnKind::Ghost, tsb, 13.0f);
         ui.hit(rowId, r);
-        // Re-register star/edit hits above row hit so they take precedence.
+        // Re-register star/edit/chevron hits above row hit so they take precedence.
+        if (multi)
+            ui.hit("host-identities:" + host.id, chevR);
         ui.hit("host-star:" + host.id, starR);
         ui.hit("host-edit:" + host.id, editR);
-        rowY += 52.0f + 2.0f;
+        rowY += itemHeight(1) + 2.0f;
     }
     ui.scrollEnd();
 
@@ -357,15 +446,32 @@ void paintSidebar(App& app, Ui& ui, const Palette& t, float W, float h) {
 struct TabChipLayout {
     int tabId;
     Rect outer, chip, inner, close;
-    float labelW;
+    float labelW = 0.0f;
+    float sepW = 0.0f;
+    float userW = 0.0f;
 };
 
 std::vector<TabChipLayout> tabChipLayouts(App& app, Ui& ui, float startX, float rightLimit) {
     std::vector<TabChipLayout> out;
+    Gfx& g = *ui.g;
+    const float maxTextW = 184.0f;
+    const float maxLabelW = 128.0f;
+    const float maxUserW = 96.0f;
+    const std::string sep = " \xC2\xB7 ";
     float x = startX;
     for (auto& tb : app.tabs) {
-        float textW = ui.g->textWidth(tb.profile.label, ts::BODY_MEDIUM);
-        textW = std::min(textW, 150.0f);
+        std::string user = trim(tb.profile.username);
+        float labelW = std::min(g.textWidth(tb.profile.label, ts::BODY_MEDIUM), maxLabelW);
+        float sepFull = user.empty() ? 0.0f : g.textWidth(sep, ts::SMALL);
+        float userFull = user.empty() ? 0.0f : g.textWidth(user, ts::SMALL);
+        float room = std::max(0.0f, maxTextW - labelW - sepFull);
+        float userW = user.empty() ? 0.0f : std::min(userFull, std::min(room, maxUserW));
+        float sepW = userW > 0.0f ? sepFull : 0.0f;
+        if (sepW > 0.0f && userW < 12.0f) {
+            sepW = 0.0f;
+            userW = 0.0f;
+        }
+        float textW = labelW + sepW + userW;
         bool isSplit = app.splitTab && *app.splitTab == tb.id;
         float splitW = isSplit ? 12.0f + 5.0f : 0.0f;
         float w = 9.0f + 7.0f + 7.0f + textW + 5.0f + splitW + 24.0f + 4.0f;
@@ -377,7 +483,9 @@ std::vector<TabChipLayout> tabChipLayouts(App& app, Ui& ui, float startX, float 
         l.chip = Rect(x, 5.0f, w, 34.0f);
         l.inner = Rect(x, 5.0f, w, 32.0f);
         l.close = Rect(x + w - 4.0f - 24.0f, 10.0f, 24.0f, 24.0f);
-        l.labelW = textW;
+        l.labelW = labelW;
+        l.sepW = sepW;
+        l.userW = userW;
         out.push_back(l);
         x += w + 4.0f;
     }
@@ -420,9 +528,18 @@ void paintTabStrip(App& app, Ui& ui, const Palette& t, float mainX, float mainW)
         float cx = l.outer.x + 9.0f;
         g.fillCircle(cx + 3.5f, 22.0f, 3.5f, statusColor(t, tb->status));
         cx += 7.0f + 7.0f;
-        g.drawText(Rect(cx, 5.0f, l.labelW + 2.0f, 32.0f), tb->profile.label, ts::BODY_MEDIUM,
+        g.drawText(Rect(cx, 5.0f, l.labelW + 1.0f, 32.0f), tb->profile.label, ts::BODY_MEDIUM,
                    active ? t.text : t.muted, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
-        cx += l.labelW + 5.0f;
+        cx += l.labelW;
+        if (l.sepW > 0.0f) {
+            g.drawText(Rect(cx, 5.0f, l.sepW + 1.0f, 32.0f), " \xC2\xB7 ", ts::SMALL, t.faint, HAlign::Left,
+                       VAlign::Middle);
+            cx += l.sepW;
+            g.drawText(Rect(cx, 5.0f, l.userW + 1.0f, 32.0f), tb->profile.username, ts::SMALL,
+                       active ? t.text_soft : t.muted, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+            cx += l.userW;
+        }
+        cx += 5.0f;
         if (app.splitTab && *app.splitTab == l.tabId) {
             drawIcon(g, Icon::PanelRight, Rect(cx, 15.5f, 12.0f, 12.0f), active ? t.accent_text : t.muted);
             cx += 17.0f;
@@ -930,6 +1047,22 @@ bool cmdShell(App& app, const std::string& id) {
     }
     if (starts("empty-fav:")) {
         app.openHost(id.substr(10));
+        return true;
+    }
+    if (starts("host-identities:")) {
+        std::string hid = id.substr(std::string("host-identities:").size());
+        auto it = app.expandedHosts.find(hid);
+        if (it == app.expandedHosts.end())
+            app.expandedHosts.insert(hid);
+        else
+            app.expandedHosts.erase(it);
+        return true;
+    }
+    if (starts("host-identity:")) {
+        std::string rest = id.substr(std::string("host-identity:").size());
+        size_t sep = rest.find(':');
+        if (sep != std::string::npos)
+            app.openHostIdentity(rest.substr(0, sep), rest.substr(sep + 1));
         return true;
     }
     if (starts("host-edit:")) {

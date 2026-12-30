@@ -52,7 +52,7 @@ CppTerm as **one file**, run:
 
 ```powershell
 .\scripts\pack_single_exe.ps1
-# -> dist\CppTerm-0.2.2-x64.exe  (single self-contained launcher, ~24.3 MiB)
+# -> dist\CppTerm-0.2.4-x64.exe  (single self-contained launcher)
 ```
 
 The single exe embeds the whole deployed Qt runtime (51 files / 87.57 MiB raw) compressed with
@@ -139,11 +139,13 @@ open build-qt/cppterm.app
   (list/generate/import), known hosts (list/delete confirm), unknown host key / key mismatch
   modals, snippets, forwarding (list/new rule), import/export (pick/preview/done/export-ready/
   plain), settings, command palette (empty and quick-connect), and the Split menu.
-- **Real local vault** (`src/persistence/vault.cpp`): the same SQLite schema (`user_version = 1`,
-  WAL, FK, `secure_delete`), same Argon2id parameters (64 MiB, 3 iterations, 1 lane) and
-  XChaCha20-Poly1305 sealed-blob layout/AAD as `rustyterm-vault` 0.2.1. Existing Rust-created
-  `vault.db` files open in CppTerm and vice versa. Host passwords, private keys and passphrases
-  are sealed per field.
+- **Real local vault** (`src/persistence/vault.cpp`): SQLite schema `user_version = 2` (WAL, FK,
+  `secure_delete`); Argon2id parameters (64 MiB, 3 iterations, 1 lane) and the
+  XChaCha20-Poly1305 sealed-blob layout/AAD stay compatible with RustyTerm vaults. Existing v1
+  `vault.db` files open and migrate automatically (legacy rows with the same `hostname:port`
+  merge into one host with one identity per user); v2 adds separate `hosts` and `host_identities`
+  tables, so CppTerm-created v2 vaults are CppTerm-only. Host passwords, private keys and
+  passphrases are sealed per field.
   - Data directory: `%LOCALAPPDATA%\CppTerm` (Windows), `$XDG_DATA_HOME/CppTerm` or
     `~/.local/share/CppTerm` (Linux), `~/Library/Application Support/CppTerm` (macOS), or
     `CPPTERM_DATA_DIR` anywhere.
@@ -162,8 +164,13 @@ open build-qt/cppterm.app
   OSC 52/8; modern-only KEX/cipher/MAC/host-key algorithm preferences. Socket code runs on WinSock
   or POSIX sockets through `src/core/net_compat.h`.
 - **Real SFTP** in the Files dock / full SFTP view: local + remote listings, navigation, refresh,
-  new folder, rename, delete, upload/download via `.part` + rename. (Transfers run synchronously
-  on the UI thread and are added to the queue as finished/failed.)
+  new folder, rename, delete, upload/download via `.part` + rename. Transfers run asynchronously
+  in worker sessions with live progress and cancel (the UI stays responsive), including in-app
+  Local <-> Remote row drag & drop and OS file drops from Explorer/Finder onto the Remote pane.
+- **Multi-user hosts**: the sidebar has one entry per server (`hostname:port`) with one or more
+  identities (SSH user + password, SSH key or agent), edited as a user list in the host editor.
+  Opening the same host+user reuses that user's existing tab; another user opens a new tab. Tabs,
+  workspace restore, SFTP and forwarding follow the selected identity.
 - **Real local port forwarding (`-L`)**: one TCP listener per running local rule; each accepted
   client opens an authenticated direct-tcpip channel through the connected host.
 - **Encrypted and plaintext export v1**: same envelope, field ordering, AAD, Argon2id and
@@ -171,10 +178,13 @@ open build-qt/cppterm.app
   unchanged for interoperability with existing exports, while new exports use the `.cppterm`
   extension. Exports default to `Documents\CppTerm\<name>.cppterm` (headless) or the native
   save dialog (GUI).
-- **Live vault-backed CRUD**: hosts, inline groups, generated Ed25519 OpenSSH keys, known hosts,
-  snippets, forwarding rules, settings and workspace layout are persisted to the vault /
-  `workspace.json`. Restored tabs come back disconnected and reconnect without re-prompting for a
-  trusted key.
+- **Live vault-backed CRUD**: hosts with multiple identities, inline groups, generated Ed25519
+  OpenSSH keys, known hosts, snippets, forwarding rules, settings and workspace layout are
+  persisted to the vault / `workspace.json`. Restored tabs come back disconnected and reconnect
+  without re-prompting for a trusted key.
+- **OpenSSH key import**: choose an existing private key file or scan `~/.ssh`; the key type,
+  public key, SHA256 fingerprint and sibling `.pub` comment are derived automatically, and
+  passphrase-protected keys store that passphrase sealed in the vault.
 - **Live UI polish**: toasts, theme switching, settings persistence, workspace restore, SFTP
   dock at >= 1100 pt, modal scrims, keyboard navigation in overlays, palette quick-connect,
   copy/paste shortcuts, snippet paste/run over SSH, and the Rust-to-C++ command naming model.
@@ -188,9 +198,9 @@ open build-qt/cppterm.app
   downloads.
 
 See `docs/PARITY.md` for the full feature matrix and the honest list of remaining gaps in live
-mode (notably: import wizard is demo-only while export is real, no jump-host chains yet, no
-dynamic `-D`/remote `-R` forwarding, master-password change/Windows-unlock toggles are not in
-live Settings yet, generated keys are unencrypted, and live transfer progress is not streamed).
+mode (notably: export import wizard is demo-only while export is real, no jump-host chains yet,
+no dynamic `-D`/remote `-R` forwarding, master-password change is not in live Settings yet, and
+generated keys are unencrypted; imported encrypted keys keep their passphrase sealed).
 
 ## Qt front-end details
 
@@ -201,9 +211,9 @@ live Settings yet, generated keys are unencrypted, and live transfer progress is
 | Qt `Gfx` backend | `src/platform/qt/gfx_qt.cpp` | `QPainter` implementation of the shared `Gfx` API: bundled font loading, point-size mapping for fractional pixel sizes, wrapping/ellipsis, cached fonts/metrics/SVG paths/text layouts/elisions, direct `drawRoundedRect`, PNG export. |
 | Qt platform layer | `src/platform/qt/platform_qt.cpp` | Clipboard, paths, system theme, native file dialogs, URL opening, Windows title-bar colouring (DWM). |
 | Application | `src/app/*` | `App` state/controller, actions, live vault/SSH/SFTP wiring, state types (`app.*`, `live.*`, `actions.cpp`, `state.h`). |
-| Models | `src/models/*` | One header per entity (`host.h`, `group.h`, `ssh_key.h`, `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` + `demo_seed.cpp`, `demo_terminal.*`; `model.h` is an umbrella include. No SQL/UI. |
-| Persistence | `src/persistence/*` | Plain SQL split by aggregate: `vault.{h,cpp}` lifecycle/schema/sealing, `vault_read.cpp`, `vault_hosts.cpp`, `vault_keys.cpp`, `vault_content.cpp`, `vault_workspace.cpp`, `vault_sql.{h,cpp}` (private Stmt/helpers); plus `vault_crypto.*`, `credential_store.*`, `win_utf8.h`. |
-| Core engine | `src/core/*` | libssh2 SSH/SFTP (`ssh`), VT emulator (`vt`), Qt JSON/UTF-8 helpers (`json`), signed auto-updater (`updater`), POSIX/WinSock compatibility (`net_compat.h`). |
+| Models | `src/models/*` | One header per entity (`host.h` with `Host` + `HostIdentity`, `group.h`, `ssh_key.h`, `known_host.h`, `snippet.h`, `port_forward.h`, `file_entry.h`), `demo_data.h` + `demo_seed.cpp`, `demo_terminal.*`; `model.h` is an umbrella include. No SQL/UI. |
+| Persistence | `src/persistence/*` | Plain SQL split by aggregate: `vault.{h,cpp}` lifecycle/schema v2 + v1→v2 migration/sealing, `vault_read.cpp`, `vault_hosts.cpp` (hosts + host identities), `vault_keys.cpp`, `vault_content.cpp`, `vault_workspace.cpp`, `vault_sql.{h,cpp}` (private Stmt/helpers); plus `vault_crypto.*`, `credential_store.*`, `win_utf8.h`. |
+| Core engine | `src/core/*` | libssh2 SSH/SFTP (`ssh`), VT emulator (`vt`), Qt JSON/UTF-8 helpers (`json`), signed auto-updater (`updater`), OpenSSH key import/`~/.ssh` scan (`key_import`), POSIX/WinSock compatibility (`net_compat.h`). |
 | UI | `src/ui/*` | Immediate-mode widgets (`ui.*`, `icons.*`) and every screen/overlay (`auth`, `shell`, `terminal_view`, `sftp`, `palette`, etc.). |
 | Platform | `src/platform/*` | Design tokens (`theme.h`), `Gfx` drawing interface (`gfx.h`), platform abstraction (`platform.h`); Qt 6 implementation in `src/platform/qt/`. |
 
@@ -278,29 +288,37 @@ demo service names, file names, paths).
 # Build all targets (app + core_test + live_flow_qt_test + qt_ui_test)
 .\scripts\build-qt.ps1
 
-# Core/backend (153 checks), Qt GUI raster (38), Qt GL (14) and live flow (74) against dev_server
+# Core/backend (283) + key import parser (131), Qt GUI raster (167), Qt GL (14) and live flow (172)
 .\scripts\test_qt.ps1
 
 # If the Rust project has no target\debug\examples\dev_server.exe built, pass one explicitly:
 .\scripts\test_qt.ps1 -DevServer C:\path\to\dev_server.exe
 ```
 
-- `tests/core_test.cpp` (153 checks, ALL PASSED): vault create/unlock/wrong password/AAD
-  tamper, master-password change, remembered-device unlock + remember/forget toggle, settings roundtrip,
-  Qt JSON/base64 helpers, auto-updater (versions, release selection, Ed25519/SHA-256
-  verification, state/throttle, staging, apply/rollback/confirm, retry seams), VT emulation and
-  OpenSSH Ed25519 key generation (`ssh-keygen` independently validated the generated key format).
-- `tests/live_flow_test.cpp` (74 checks, ALL PASSED): drives the real `App`/`Ui` paint and
+- `tests/core_test.cpp` (283 checks, ALL PASSED): vault create/unlock/wrong password/AAD
+  tamper, master-password change, remembered-device unlock + remember/forget toggle, settings
+  roundtrip, multi-identity `saveHost` sealing/validation, v1→v2 schema migration (duplicate-host
+  merge, sealed blob preservation, forward remap), Qt JSON/base64 helpers, auto-updater (versions,
+  release selection, Ed25519/SHA-256 verification, state/throttle, staging,
+  apply/rollback/confirm, retry seams), VT emulation and OpenSSH Ed25519 key generation
+  (`ssh-keygen` independently validated the generated key format).
+- `tests/key_import_test.cpp` (131 checks, ALL PASSED): OpenSSH private-key parsing
+  (unencrypted/encrypted/CRLF/key types), public-only and legacy PEM rejection, sibling `.pub`
+  comment matching, and `~/.ssh` scan filtering/sorting/already-imported flags.
+- `tests/live_flow_test.cpp` (172 checks, ALL PASSED): drives the real `App`/`Ui` paint and
   dispatch paths headlessly against the Rust synthetic `dev_server` (127.0.0.1:2222, `dev` /
   `devpass`, throwaway vault, master password `change-me-12345`): onboarding creates a vault;
-  host editor adds a host; keychain generates an Ed25519 key; snippet/settings persist; TOFU
-  dialog -> live PTY echo; resize; real SFTP upload/download; local forwarding listener;
-  encrypted export decrypted and verified; lock/unlock and workspace restore/reconnect.
-- `tests/qt_ui_test.cpp` (raster 38/38, `--gl` 14/14): real Qt window driven with Qt events —
+  host editor adds a host and a second user identity; keychain generates and imports Ed25519
+  keys; same-user tab reuse vs new-user tab; quick connect adds identity to existing host;
+  snippet/settings persist; TOFU dialog -> live PTY echo; resize; real async SFTP
+  upload/download/external drop/cancel; local forwarding listener; encrypted export with
+  identities; lock/unlock and workspace restore/reconnect.
+- `tests/qt_ui_test.cpp` (raster 167/167, `--gl` 14/14): real Qt window driven with Qt events -
   hover repaint, Files button click, wheel scrolling, I-beam cursor over a text field, Ctrl+K
   palette, overlay/toast entrance animations affecting rendered pixels, typing, Backspace,
-  Ctrl+V clipboard, IME commit, Escape/Enter behaviour, `QWidget::grab`, and `QOpenGLWidget`
-  framebuffer capture/input/animation.
+  Ctrl+V clipboard, IME commit, Escape/Enter behaviour, resizable sidebar/dock, SFTP drag &
+  drop (in-app + OS files), maximize/split layouts, multi-identity host editor/sidebar, key
+  import form controls, `QWidget::grab`, and `QOpenGLWidget` framebuffer capture/input/animation.
 - `tests/ssh_probe.cpp`: standalone libssh2/socket probe.
 - `scripts/test_qt.ps1` runs `core_test.exe`, both GUI tests and (when `dev_server.exe` is
   available) the live flow test; `scripts/bench_qt.ps1` reproduces the measurements below
@@ -369,7 +387,7 @@ working set; raster mode loads no OpenGL ICD.
 | Toast entrance | 200 ms `OutCubic` fade + 12 px slide, verified pixel-changing mid-flight |
 | Polling | 16 ms `Qt::PreciseTimer`; repaint only when `App::tick()` reports a change |
 | Headless snapshot, 1280x800@2x, all 33 scenes (process start + render + PNG) | median 268 ms latest run (min 224, max 286; 358 ms in an earlier run; load variance) |
-| Automated checks | core/backend 153, Qt live flow 74/0, Qt GUI raster 38/38, GL 14/14, 33/33 snapshots |
+| Automated checks | core/backend 283 + key-import 131, Qt live flow 172/0, Qt GUI raster 167/167, GL 14/14, 33/33 snapshots |
 
 Build times: C++ Qt clean 82.9 s (re-run 2026-12-28 after the QtCore migration: 70.8 s) / incremental 10.7 s; Rust release clean 527.2 s (8m47s) /
 incremental 227.6–256.4 s; Blood release cold 38.6 s / incremental 7.5–7.9 s (see
@@ -430,10 +448,10 @@ src/platform/            shared contracts/tokens: theme.h, gfx.h, platform.h
 assets/                  bundled OFL fonts, branding, licenses (from the Rust project)
 snapshots/               all 33 CppTerm scene renders (Qt backend, 1280x800@2x)
 docs/                    ARCHITECTURE.md, PARITY.md, UPDATER.md, COMPARISON-BLOOD.md
-tests/                   core_test.cpp, live_flow_test.cpp, qt_ui_test.cpp, ssh_probe.cpp
+tests/                   core_test.cpp, key_import_test.cpp, live_flow_test.cpp, qt_ui_test.cpp, ssh_probe.cpp
 tools/                   sfx_stub.cpp/.rc + sfx_pack.cpp (LZMA single-file launcher + packer)
 scripts/                 build-qt, test_qt, bench_qt, pack_single_exe, package-linux.sh, package-macos.sh, sign-release.mjs, format
-dist/                    CppTerm-0.2.2-x64.exe (single-file Windows distribution, 24.3 MiB)
+dist/                    CppTerm-0.2.4-x64.exe (single-file Windows distribution)
 ```
 
 ## License

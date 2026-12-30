@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(cppterm VERSION 0.2.3 LANGUAGES CXX)
+project(cppterm VERSION 0.2.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,6 +41,7 @@ set(CPPTERM_SOURCES
   src/app/live.cpp
   src/core/json.cpp
   src/core/text_util.cpp
+  src/core/key_import.cpp
   src/core/updater.cpp
   ${CPPTERM_PERSISTENCE_SOURCES}
   src/core/vt.cpp
@@ -167,6 +168,17 @@ if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core_test.c
   if(WIN32)
     target_link_libraries(core_test PRIVATE ws2_32 bcrypt crypt32 advapi32 user32)
   endif()
+endif()
+
+# OpenSSH private key import parser/scanner self-test (QtCore only).
+if(CPPTERM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/key_import_test.cpp")
+  add_executable(key_import_test
+    tests/key_import_test.cpp
+    src/core/key_import.cpp
+  )
+  target_include_directories(key_import_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_definitions(key_import_test PRIVATE UNICODE _UNICODE NOMINMAX CPPTERM_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(key_import_test PRIVATE Qt6::Core)
 endif()
 
 # Stage assets next to the binary (font files, branding icons). On macOS put them in the

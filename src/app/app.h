@@ -56,6 +56,7 @@ public:
     int focusPane = 0;
     std::optional<int> focusedTerminal;
     std::set<std::string> fwdRunning;
+    std::set<std::string> expandedHosts;  // sidebar hosts showing their identity sub-rows
     std::vector<Toast> toasts;
     int nextToastId = 1;
     double now = 0.0;
@@ -108,7 +109,8 @@ public:
     Tab* splitTabPtr();
     Tab* focusedTab();  // focused pane: split tab if focusPane==1 else active tab
     Tab* focusedTerminalTab();
-    Tab* terminalTabByHost(const std::string& hostId);
+    // Finds the session for one host user (host id + case-insensitive trimmed username).
+    Tab* terminalTabForIdentity(const std::string& hostId, const std::string& username);
     int rttFor(const Tab& tab) const;
     bool fwdIsRunning(const std::string& id) const { return fwdRunning.count(id) > 0; }
     int fwdActiveCount() const;
@@ -127,7 +129,8 @@ public:
 
     // ---- tabs (demo) ----
     Tab& connectHostDemo(const Host& host, bool immediate, bool asSplit = false, double now = 0.0);
-    void openHost(const std::string& hostId);
+    void openHost(const std::string& hostId);  // default identity
+    void openHostIdentity(const std::string& hostId, const std::string& identityId);
     void connectQuickDemo(const std::string& input);
     void activateTab(int tabId, int pane = 0);
     void closeTab(int tabId, bool force = false);

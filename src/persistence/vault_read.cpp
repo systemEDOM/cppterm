@@ -2,6 +2,7 @@
 #include "persistence/vault_sql.h"
 #include "core/text_util.h"
 #include <sqlite3.h>
+#include <map>
 
 namespace cppterm {
 
@@ -39,27 +40,47 @@ bool Vault::loadAll(DemoData& out, std::string* err) {
         }
     }
     {
-        Stmt st(db, "SELECT id, label, hostname, port, username, auth_method, key_id, group_id, tags, favorite, notes, "
-                    "password_sealed, created_at, updated_at FROM hosts ORDER BY created_at, label");
+        Stmt st(db, "SELECT id, label, hostname, port, group_id, tags, favorite, notes, created_at, updated_at "
+                    "FROM hosts ORDER BY created_at, label");
         while (st.ok() && st.step()) {
             Host h;
             h.id = st.text(0);
             h.label = st.text(1);
             h.hostname = st.text(2);
             h.port = (int)sqlite3_column_int64(st, 3);
-            h.username = st.text(4);
-            h.auth_method = st.text(5);
-            if (sqlite3_column_type(st, 6) != SQLITE_NULL)
-                h.key_id = st.text(6);
-            if (sqlite3_column_type(st, 7) != SQLITE_NULL)
-                h.group_id = st.text(7);
-            h.tags = parseTags(st.text(8));
-            h.favorite = sqlite3_column_int64(st, 9) != 0;
-            h.notes = st.text(10);
-            h.password_sealed = st.blob(11);
-            h.created_at = sqlite3_column_int64(st, 12);
-            h.updated_at = sqlite3_column_int64(st, 13);
+            if (sqlite3_column_type(st, 4) != SQLITE_NULL)
+                h.group_id = st.text(4);
+            h.tags = parseTags(st.text(5));
+            h.favorite = sqlite3_column_int64(st, 6) != 0;
+            h.notes = st.text(7);
+            h.created_at = sqlite3_column_int64(st, 8);
+            h.updated_at = sqlite3_column_int64(st, 9);
             out.hosts.push_back(std::move(h));
+        }
+    }
+    {
+        std::map<std::string, size_t> hostIndex;
+        for (size_t i = 0; i < out.hosts.size(); ++i)
+            hostIndex.emplace(out.hosts[i].id, i);
+        Stmt st(db, "SELECT id, host_id, username, auth_method, key_id, password_sealed, is_default, created_at, "
+                    "updated_at FROM host_identities ORDER BY created_at, id");
+        while (st.ok() && st.step()) {
+            std::string hostId = st.text(1);
+            auto it = hostIndex.find(hostId);
+            if (it == hostIndex.end())
+                continue;  // ignore orphaned rows
+            HostIdentity hi;
+            hi.id = st.text(0);
+            hi.host_id = hostId;
+            hi.username = st.text(2);
+            hi.auth_method = st.text(3);
+            if (sqlite3_column_type(st, 4) != SQLITE_NULL)
+                hi.key_id = st.text(4);
+            hi.password_sealed = st.blob(5);
+            hi.is_default = sqlite3_column_int64(st, 6) != 0;
+            hi.created_at = sqlite3_column_int64(st, 7);
+            hi.updated_at = sqlite3_column_int64(st, 8);
+            out.hosts[it->second].identities.push_back(std::move(hi));
         }
     }
     {

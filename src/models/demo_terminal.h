@@ -24,11 +24,13 @@ using Line = std::vector<Run>;
 
 struct SessionProfile {
     std::optional<std::string> host_id;
+    std::optional<std::string> identity_id;
     std::string label, hostname;
     int port = 22;
     std::string username, home;
     static SessionProfile make(std::optional<std::string> hostId, const std::string& label, const std::string& hostname,
-                               int port, const std::string& username);
+                               int port, const std::string& username,
+                               const std::optional<std::string>& identityId = std::nullopt);
     std::string targetFull() const;
     std::string targetShort() const;
     std::string promptUserHost() const;

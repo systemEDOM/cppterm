@@ -72,5 +72,6 @@ std::string newUuid();
 std::string hostTarget(const std::string& hostname, int port, const std::string& username);
 std::string hostTargetFull(const std::string& hostname, int port, const std::string& username);
 std::string normalizeHostname(const std::string& h);
-std::string hostNaturalKey(const std::string& hostname, int port, const std::string& username);
+std::string hostNaturalKey(const std::string& hostname, int port);
+std::string hostIdentityNaturalKey(const std::string& hostId, const std::string& username);
 std::string authMethodName(const std::string& m);

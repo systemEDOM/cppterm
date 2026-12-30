@@ -39,6 +39,7 @@ public:
     // Pending TOFU prompt state.
     int pendingPromptTabId = -1;
     std::string pendingPromptHostId;
+    std::string pendingPromptIdentityId;
     std::shared_ptr<cppterm::SshSession> pendingSsh;
     cppterm::SshAuth pendingAuth;
     cppterm::HostKeyInfo pendingKeyInfo;
@@ -46,6 +47,7 @@ public:
     // SFTP live state.
     std::shared_ptr<cppterm::SshSession> sftpSsh;
     std::string sftpHostId;
+    std::string sftpIdentityId;
     std::string sftpRemoteCwd;
     std::string sftpLocalCwd;
     // Cancellation flags for queued/active SFTP transfer jobs (UI-thread owned; shared with workers).
@@ -72,11 +74,11 @@ public:
     LivePane* paneForTab(int tabId);
     VtSnapshot snapshotForTab(int tabId);
 
-    // Credentials for a host (decrypted on demand; never stored in App/data).
-    bool buildAuth(const Host& host, cppterm::SshAuth& auth, std::string& err);
+    // Credentials for a host identity (decrypted on demand; never stored in App/data).
+    bool buildAuth(const Host& host, const HostIdentity& identity, cppterm::SshAuth& auth, std::string& err);
 
     // Live orchestration helpers (implemented in live.cpp).
-    void connectHostAsync(App& app, const Host& host, int tabId, bool isSplit);
+    void connectHostAsync(App& app, const Host& host, const HostIdentity& identity, int tabId, bool isSplit);
     void attachPane(App& app, int tabId, const std::shared_ptr<cppterm::SshSession>& ssh, int cols, int rows);
     void closePane(int tabId);
     void closeAllPanes();

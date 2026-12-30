@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "app/live.h"
+#include "core/text_util.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -94,6 +95,7 @@ void App::initDemo() {
     nextToastId = 1;
     overlayReturn = "search-trigger";
     openMenu.clear();
+    expandedHosts.clear();
     fwdRunning.clear();
     fwdRunning = {"f-grafana", "f-staging", "f-socks"};
     sidebarWidth = metrics::SIDEBAR_W;
@@ -177,8 +179,11 @@ void App::applyScene(const std::string& scene) {
         openHostEditor(std::nullopt, "new-host");
     } else if (scene == "host-editor-errors") {
         openHostEditor(std::nullopt, "new-host");
-        hostForm.errors =
-            HostErrors{"Give this host a label.", "Enter a hostname or IP address.", "", "Enter the SSH username.", ""};
+        hostForm.errors = HostErrors{"Give this host a label.", "Enter a hostname or IP address.", ""};
+        if (hostForm.identities.empty())
+            hostForm.identities.push_back(HostIdentityDraft{});
+        hostForm.selectedIdentity = std::clamp(hostForm.selectedIdentity, 0, (int)hostForm.identities.size() - 1);
+        hostForm.identities[(size_t)hostForm.selectedIdentity].usernameError = "Enter the SSH username.";
     } else if (scene == "keychain") {
         openKeychain("tool-keys");
     } else if (scene == "keychain-generate") {
@@ -202,7 +207,8 @@ void App::applyScene(const std::string& scene) {
             hostKey.active = true;
             hostKey.hostId = h->id;
             hostKey.hostLabel = h->label;
-            hostKey.target = hostTargetFull(h->hostname, h->port, h->username);
+            const HostIdentity* ident = h->defaultIdentity();
+            hostKey.target = hostTargetFull(h->hostname, h->port, ident ? ident->username : "");
             hostKey.keyType = pk.key_type;
             hostKey.fingerprint = pk.fingerprint;
             hostKey.mismatch = false;
@@ -216,7 +222,8 @@ void App::applyScene(const std::string& scene) {
             hostKey.active = true;
             hostKey.hostId = h->id;
             hostKey.hostLabel = h->label;
-            hostKey.target = hostTargetFull(h->hostname, h->port, h->username);
+            const HostIdentity* ident = h->defaultIdentity();
+            hostKey.target = hostTargetFull(h->hostname, h->port, ident ? ident->username : "");
             hostKey.keyType = pk.key_type;
             hostKey.fingerprint = pk.fingerprint;
             hostKey.mismatch = true;
@@ -395,10 +402,14 @@ Tab* App::focusedTerminalTab() {
     }
     return focusedTab();
 }
-Tab* App::terminalTabByHost(const std::string& hostId) {
-    for (auto& t : tabs)
-        if (t.profile.host_id && *t.profile.host_id == hostId)
+Tab* App::terminalTabForIdentity(const std::string& hostId, const std::string& username) {
+    std::string want = cppterm::lowerAscii(cppterm::trim(username));
+    for (auto& t : tabs) {
+        if (!t.profile.host_id || *t.profile.host_id != hostId)
+            continue;
+        if (cppterm::lowerAscii(cppterm::trim(t.profile.username)) == want)
             return &t;
+    }
     return nullptr;
 }
 int App::rttFor(const Tab& tab) const {
@@ -552,7 +563,10 @@ void App::lockVault() {
 
 // ------------------------- tabs (demo) -------------------------
 Tab& App::connectHostDemo(const Host& host, bool immediate, bool asSplit, double nowArg) {
-    SessionProfile profile = SessionProfile::make(host.id, host.label, host.hostname, host.port, host.username);
+    const HostIdentity* ident = host.defaultIdentity();
+    std::string username = ident ? ident->username : "deploy";
+    SessionProfile profile = SessionProfile::make(host.id, host.label, host.hostname, host.port, username,
+                                                  ident ? std::optional<std::string>(ident->id) : std::nullopt);
     int id = nextTabId++;
     tabs.push_back(Tab::make(id, profile, nowArg, immediate));
     Tab& t = tabs.back();
@@ -618,10 +632,24 @@ void App::openHost(const std::string& hostId) {
         liveDispatch("host-row:" + hostId);
         return;
     }
+    openHostIdentity(hostId, "");
+}
+
+void App::openHostIdentity(const std::string& hostId, const std::string& identityId) {
+    if (live) {
+        liveDispatch("host-identity:" + hostId + ":" + identityId);
+        return;
+    }
     Host* h = hostById(hostId);
     if (!h)
         return;
-    if (Tab* existing = terminalTabByHost(hostId)) {
+    const HostIdentity* ident = identityId.empty() ? nullptr : h->identityById(identityId);
+    if (!ident)
+        ident = h->defaultIdentity();
+    if (!ident)
+        return;
+    // One session per host user: reuse the existing tab for the same username.
+    if (Tab* existing = terminalTabForIdentity(hostId, ident->username)) {
         activateTab(existing->id);
         overlay = Overlay::None;
         return;
@@ -637,7 +665,7 @@ void App::openHost(const std::string& hostId) {
         hostKey.active = true;
         hostKey.hostId = h->id;
         hostKey.hostLabel = h->label;
-        hostKey.target = hostTargetFull(h->hostname, h->port, h->username);
+        hostKey.target = hostTargetFull(h->hostname, h->port, ident->username);
         hostKey.keyType = pk.key_type;
         hostKey.fingerprint = pk.fingerprint;
         hostKey.mismatch = mismatch;
@@ -648,10 +676,13 @@ void App::openHost(const std::string& hostId) {
         overlay = Overlay::HostKey;
         return;
     }
-    Tab& tab = connectHostDemo(*h, true, false, now);
+    SessionProfile profile = SessionProfile::make(h->id, h->label, h->hostname, h->port, ident->username, ident->id);
+    int id = nextTabId++;
+    tabs.push_back(Tab::make(id, profile, now, true));
+    activeTab = id;
+    focusedTerminal = id;
+    focusPane = 0;
     overlay = Overlay::None;
-    if (!tab.profile.host_id)
-        tab.profile.host_id = h->id;
 }
 
 void App::connectQuickDemo(const std::string& input) {
@@ -678,11 +709,28 @@ void App::connectQuickDemo(const std::string& input) {
         user = "deploy";
     if (hp.empty())
         return;
+    std::string natural = hostNaturalKey(hp, port);
     for (auto& h : data.hosts) {
-        if (h.hostname == hp && h.port == port && h.username == user) {
-            openHost(h.id);
-            return;
+        if (hostNaturalKey(h.hostname, h.port) != natural)
+            continue;
+        HostIdentity* ident = h.identityByUsername(user);
+        if (!ident) {
+            int64_t stamp = nowMillis();
+            HostIdentity added;
+            added.id = newUuid();
+            added.host_id = h.id;
+            added.username = user;
+            added.auth_method = "password";
+            added.key_id = std::nullopt;
+            added.is_default = false;
+            added.created_at = stamp;
+            added.updated_at = stamp;
+            h.identities.push_back(added);
+            ident = &h.identities.back();
         }
+        std::string hostId = h.id, identId = ident->id;
+        openHostIdentity(hostId, identId);
+        return;
     }
     // ephemeral demo tab
     SessionProfile profile = SessionProfile::make(std::nullopt, hp, hp, port, user);
@@ -703,9 +751,7 @@ void App::closeOverlay() {
         overlay = Overlay::HostEditor;
     }
     if (was == Overlay::HostEditor) {
-        hostForm.newGroup.clear();
-        hostForm.groupError.clear();
-        hostForm.password.clear();
+        hostForm = HostForm{};  // also wipes any draft passwords typed into the sheet
     }
     if (was == Overlay::ImportExport) {
         ie.exportPw.clear();
@@ -732,9 +778,6 @@ void App::openHostEditor(std::optional<std::string> id, const std::string& ret) 
         hostForm.label = h->label;
         hostForm.hostname = h->hostname;
         hostForm.port = std::to_string(h->port);
-        hostForm.username = h->username;
-        hostForm.auth = h->auth_method;
-        hostForm.keyId = h->key_id;
         hostForm.groupId = h->group_id;
         hostForm.favorite = h->favorite;
         hostForm.notes = h->notes;
@@ -743,11 +786,43 @@ void App::openHostEditor(std::optional<std::string> id, const std::string& ret) 
                 hostForm.tags += ", ";
             hostForm.tags += h->tags[i];
         }
-        if (h->auth_method == "key" && !hostForm.keyId && !data.keys.empty())
-            hostForm.keyId = data.keys.front().id;
+        for (const auto& ident : h->identities) {
+            HostIdentityDraft d;
+            d.id = ident.id;
+            d.username = ident.username;
+            d.auth = ident.auth_method;
+            d.keyId = ident.key_id;
+            d.isDefault = ident.is_default;
+            d.hasSavedPassword = !ident.password_sealed.empty();
+            if (d.auth == "key" && (!d.keyId || keyIndex(*d.keyId) < 0) && !data.keys.empty())
+                d.keyId = data.keys.front().id;
+            hostForm.identities.push_back(std::move(d));
+        }
+        if (hostForm.identities.empty()) {
+            HostIdentityDraft d;
+            d.auth = "password";
+            d.isDefault = true;
+            hostForm.identities.push_back(std::move(d));
+        }
+        // Keep exactly one default identity (first flagged, otherwise the first draft).
+        int def = -1;
+        for (size_t i = 0; i < hostForm.identities.size(); ++i) {
+            if (hostForm.identities[i].isDefault) {
+                def = (int)i;
+                break;
+            }
+        }
+        if (def < 0)
+            def = 0;
+        for (size_t i = 0; i < hostForm.identities.size(); ++i)
+            hostForm.identities[i].isDefault = ((int)i == def);
+        hostForm.selectedIdentity = def;
     } else {
-        if (!data.keys.empty())
-            hostForm.keyId = data.keys.front().id;
+        HostIdentityDraft d;
+        d.auth = "password";
+        d.isDefault = true;
+        hostForm.identities.push_back(std::move(d));
+        hostForm.selectedIdentity = 0;
     }
 }
 
@@ -821,7 +896,8 @@ void App::openHostKeyPrompt(const std::string& hostId) {
     hostKey.active = true;
     hostKey.hostId = h->id;
     hostKey.hostLabel = h->label;
-    hostKey.target = hostTargetFull(h->hostname, h->port, h->username);
+    const HostIdentity* ident = h->defaultIdentity();
+    hostKey.target = hostTargetFull(h->hostname, h->port, ident ? ident->username : "");
     hostKey.keyType = pk.key_type;
     hostKey.fingerprint = pk.fingerprint;
     overlay = Overlay::HostKey;

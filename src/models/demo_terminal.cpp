@@ -31,9 +31,11 @@ Color toneColor(Tone t, const Palette& p) {
 }
 
 SessionProfile SessionProfile::make(std::optional<std::string> hostId, const std::string& label,
-                                    const std::string& hostname, int port, const std::string& username) {
+                                    const std::string& hostname, int port, const std::string& username,
+                                    const std::optional<std::string>& identityId) {
     SessionProfile p;
     p.host_id = std::move(hostId);
+    p.identity_id = identityId;
     p.label = label;
     p.hostname = hostname;
     p.port = port;

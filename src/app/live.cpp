@@ -1,6 +1,7 @@
 #include "app/live.h"
 #include "app/app.h"
 #include "platform/platform.h"
+#include "core/key_import.h"
 #include "core/text_util.h"
 #include <QCoreApplication>
 #include <QtCore/qnamespace.h>
@@ -232,6 +233,8 @@ QJsonObject workspaceToJson(const App& app) {
             secondaryIdx = idx;
         QJsonObject e;
         e.insert("host_id", json::qs(*t.profile.host_id));
+        if (t.profile.identity_id)
+            e.insert("identity_id", json::qs(*t.profile.identity_id));
         e.insert("kind", QStringLiteral("terminal"));
         tabs.append(e);
     }
@@ -243,12 +246,12 @@ QJsonObject workspaceToJson(const App& app) {
     return j;
 }
 
-Tab makeLiveTab(int id, const Host& host, ConnStatus status) {
+Tab makeLiveTab(int id, const Host& host, const HostIdentity& identity, ConnStatus status) {
     Tab t;
     t.id = id;
     t.live = true;
     t.status = status;
-    t.profile = SessionProfile::make(host.id, host.label, host.hostname, host.port, host.username);
+    t.profile = SessionProfile::make(host.id, host.label, host.hostname, host.port, identity.username, identity.id);
     t.liveCols = 120;
     t.liveRows = 34;
     return t;
@@ -282,37 +285,38 @@ bool LiveBackend::drainUI(App& app) {
     return any;
 }
 
-bool LiveBackend::buildAuth(const Host& host, cppterm::SshAuth& auth, std::string& err) {
+bool LiveBackend::buildAuth(const Host& host, const HostIdentity& identity, cppterm::SshAuth& auth, std::string& err) {
     auth = cppterm::SshAuth{};
-    auth.username = host.username;
-    if (host.auth_method == "password") {
+    auth.username = identity.username;
+    std::string who = host.label + " (" + identity.username + ")";
+    if (identity.auth_method == "password") {
         auth.kind = cppterm::SshAuthKind::Password;
-        if (host.password_sealed.empty()) {
-            err = "No saved password for " + host.label + ".";
+        if (identity.password_sealed.empty()) {
+            err = "No saved password for " + who + ".";
             return false;
         }
-        if (!vault.openSecretString("hosts", host.id, "password", host.password_sealed, auth.password)) {
-            err = "Couldn't decrypt the saved password for " + host.label + ".";
+        if (!vault.openSecretString("hosts", identity.id, "password", identity.password_sealed, auth.password)) {
+            err = "Couldn't decrypt the saved password for " + who + ".";
             return false;
         }
         return true;
     }
-    if (host.auth_method == "key") {
+    if (identity.auth_method == "key") {
         auth.kind = cppterm::SshAuthKind::Key;
-        if (!host.key_id) {
-            err = "No SSH key is assigned to " + host.label + ".";
+        if (!identity.key_id) {
+            err = "No SSH key is assigned to " + who + ".";
             return false;
         }
         const SshKey* k = nullptr;
         for (auto& kk : persisted.keys)
-            if (kk.id == *host.key_id)
+            if (kk.id == *identity.key_id)
                 k = &kk;
         if (!k) {
-            err = "The SSH key for " + host.label + " is missing.";
+            err = "The SSH key for " + who + " is missing.";
             return false;
         }
         if (!vault.openSecretString("ssh_keys", k->id, "private_key", k->private_key_sealed, auth.privateKeyOpenSsh)) {
-            err = "Couldn't decrypt the SSH key for " + host.label + ".";
+            err = "Couldn't decrypt the SSH key for " + who + ".";
             return false;
         }
         auth.publicKeyOpenSsh = k->public_key;
@@ -362,6 +366,7 @@ void LiveBackend::closePane(int tabId) {
     if (pendingPromptTabId == tabId) {
         pendingPromptTabId = -1;
         pendingPromptHostId.clear();
+        pendingPromptIdentityId.clear();
         pendingSsh.reset();
     }
 }
@@ -380,13 +385,14 @@ void LiveBackend::closeAllPanes() {
     pendingSsh.reset();
     pendingPromptTabId = -1;
     pendingPromptHostId.clear();
+    pendingPromptIdentityId.clear();
     closeSftp();
 }
 
-void LiveBackend::connectHostAsync(App& app, const Host& host, int tabId, bool isSplit) {
+void LiveBackend::connectHostAsync(App& app, const Host& host, const HostIdentity& identity, int tabId, bool isSplit) {
     cppterm::SshAuth auth;
     std::string err;
-    if (!buildAuth(host, auth, err)) {
+    if (!buildAuth(host, identity, auth, err)) {
         if (auto* tb = app.tabById(tabId)) {
             tb->status = ConnStatus::Failed;
             tb->error = err;
@@ -398,7 +404,10 @@ void LiveBackend::connectHostAsync(App& app, const Host& host, int tabId, bool i
     auto ssh = std::make_shared<cppterm::SshSession>();
     LiveBackend* self = this;
     std::string hostId = host.id;
-    std::thread([self, ssh, host, auth = std::move(auth), known, tabId, hostId]() mutable {
+    std::string identityId = identity.id;
+    std::string identityUsername = identity.username;
+    std::thread([self, ssh, host, identityId, identityUsername, auth = std::move(auth), known, tabId,
+                 hostId]() mutable {
         std::string e;
         auto res = ssh->connect(host.hostname, host.port, known, 12000, e);
         if (res == cppterm::SshSession::ConnectResult::Failed) {
@@ -432,7 +441,7 @@ void LiveBackend::connectHostAsync(App& app, const Host& host, int tabId, bool i
         }
         if (res == cppterm::SshSession::ConnectResult::UnknownHostKey) {
             auto info = ssh->presentedKey();
-            self->postUI([self, tabId, hostId, host, ssh, auth, info](App& a) {
+            self->postUI([self, tabId, hostId, host, identityId, identityUsername, ssh, auth, info](App& a) {
                 if (!a.tabById(tabId))
                     return;
                 if (a.overlay != Overlay::None) {
@@ -444,6 +453,7 @@ void LiveBackend::connectHostAsync(App& app, const Host& host, int tabId, bool i
                 }
                 self->pendingPromptTabId = tabId;
                 self->pendingPromptHostId = hostId;
+                self->pendingPromptIdentityId = identityId;
                 self->pendingSsh = ssh;
                 self->pendingAuth = auth;
                 self->pendingKeyInfo = info;
@@ -451,7 +461,7 @@ void LiveBackend::connectHostAsync(App& app, const Host& host, int tabId, bool i
                 a.hostKey.active = true;
                 a.hostKey.hostId = hostId;
                 a.hostKey.hostLabel = host.label;
-                a.hostKey.target = hostTargetFull(host.hostname, host.port, host.username);
+                a.hostKey.target = hostTargetFull(host.hostname, host.port, identityUsername);
                 a.hostKey.keyType = info.key_type;
                 a.hostKey.fingerprint = info.fingerprint;
                 a.hostKey.mismatch = false;
@@ -528,18 +538,51 @@ void LiveBackend::restoreWorkspace(App& app) {
     const QJsonObject ws = cppterm::loadWorkspaceLayout(paths);
     const QJsonArray tabs = ws.value("tabs").toArray();
     std::vector<int> added;
-    for (const QJsonValue& te : tabs) {
+    std::vector<int> origToAdded(tabs.size(), -1);
+    for (int ti = 0; ti < tabs.size(); ++ti) {
+        const QJsonValue& te = tabs.at(ti);
         if (!te.isObject())
             continue;
-        const std::string hostId = json::strOr(te.toObject(), "host_id");
-        const Host* h = app.data.hostById(hostId);
-        if (!h)
+        const QJsonObject to = te.toObject();
+        const std::string hostId = json::strOr(to, "host_id");
+        const std::string identityId = json::strOr(to, "identity_id");
+        const Host* h = hostId.empty() ? nullptr : app.data.hostById(hostId);
+        const HostIdentity* ident = nullptr;
+        if (h) {
+            if (!identityId.empty())
+                ident = h->identityById(identityId);
+            if (!ident)
+                ident = h->defaultIdentity();
+        } else if (!hostId.empty()) {
+            // Migrated/merged workspaces may have stored an identity id in host_id.
+            for (const auto& hh : app.data.hosts) {
+                if (const HostIdentity* found = hh.identityById(hostId)) {
+                    h = &hh;
+                    ident = found;
+                    break;
+                }
+            }
+        }
+        if (!h || !ident)
+            continue;
+        // Dedupe by host + username (keep first).
+        const std::string wantedKey = hostIdentityNaturalKey(h->id, ident->username);
+        bool duplicate = false;
+        for (const auto& existing : app.tabs) {
+            if (existing.profile.host_id && *existing.profile.host_id == h->id &&
+                hostIdentityNaturalKey(*existing.profile.host_id, existing.profile.username) == wantedKey) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate)
             continue;
         int id = app.nextTabId++;
-        Tab t = makeLiveTab(id, *h, ConnStatus::Disconnected);
+        Tab t = makeLiveTab(id, *h, *ident, ConnStatus::Disconnected);
         t.liveCols = 120;
         t.liveRows = 34;
         app.tabs.push_back(std::move(t));
+        origToAdded[(size_t)ti] = (int)added.size();
         added.push_back(id);
     }
     if (!added.empty()) {
@@ -551,10 +594,17 @@ void LiveBackend::restoreWorkspace(App& app) {
         if (secondaryVal.isDouble())
             si = static_cast<int>(secondaryVal.toInteger());
         bool split = json::boolOr(ws, "split", false);
-        if (ai >= 0 && ai < (int)added.size())
-            app.activeTab = added[ai];
-        if (split && si >= 0 && si < (int)added.size())
-            app.splitTab = added[si];
+        auto mapAdded = [&](int orig) -> int {
+            if (orig < 0 || orig >= (int)origToAdded.size())
+                return -1;
+            return origToAdded[(size_t)orig];
+        };
+        const int aidx = mapAdded(ai);
+        const int sidx = mapAdded(si);
+        if (aidx >= 0 && aidx < (int)added.size())
+            app.activeTab = added[(size_t)aidx];
+        if (split && sidx >= 0 && sidx < (int)added.size())
+            app.splitTab = added[(size_t)sidx];
         if (app.activeTab && app.splitTab && *app.activeTab == *app.splitTab)
             app.splitTab.reset();
         if (!app.activeTab)
@@ -660,6 +710,7 @@ bool LiveBackend::tick(App& app) {
         }
         pendingPromptTabId = -1;
         pendingPromptHostId.clear();
+        pendingPromptIdentityId.clear();
         app.hostKey.active = false;
         changed = true;
     }
@@ -701,6 +752,7 @@ void LiveBackend::closeSftp() {
         sftpSsh.reset();
     }
     sftpHostId.clear();
+    sftpIdentityId.clear();
     sftpRemoteCwd.clear();
     sftpLocalCwd.clear();
 }
@@ -729,12 +781,24 @@ bool LiveBackend::ensureSftp(App& app, std::string* errOut) {
             *errOut = "Open a host session before browsing files.";
         return false;
     }
-    if (sftpSsh && sftpHostId == host->id)
+    const HostIdentity* ident = nullptr;
+    if (ft->profile.identity_id)
+        ident = host->identityById(*ft->profile.identity_id);
+    if (!ident)
+        ident = host->identityByUsername(ft->profile.username);
+    if (!ident)
+        ident = host->defaultIdentity();
+    if (!ident) {
+        if (errOut)
+            *errOut = "This host has no saved user.";
+        return false;
+    }
+    if (sftpSsh && sftpHostId == host->id && sftpIdentityId == ident->id)
         return true;
     closeSftp();
     cppterm::SshAuth auth;
     std::string err;
-    if (!buildAuth(*host, auth, err)) {
+    if (!buildAuth(*host, *ident, auth, err)) {
         if (errOut)
             *errOut = err;
         return false;
@@ -768,6 +832,7 @@ bool LiveBackend::ensureSftp(App& app, std::string* errOut) {
     }
     sftpSsh = ssh;
     sftpHostId = host->id;
+    sftpIdentityId = ident->id;
     std::string home = ".";
     std::string herr;
     std::string remoteHome = "/";
@@ -989,10 +1054,24 @@ void App::liveCloseSftp() {
 namespace {
 
 bool sameHostPublic(const Host& a, const Host& b) {
-    return a.label == b.label && a.hostname == b.hostname && a.port == b.port && a.username == b.username &&
-           a.auth_method == b.auth_method && a.key_id == b.key_id && a.group_id == b.group_id && a.tags == b.tags &&
-           a.favorite == b.favorite && a.notes == b.notes;
+    if (a.label != b.label || a.hostname != b.hostname || a.port != b.port || a.group_id != b.group_id ||
+        a.tags != b.tags || a.favorite != b.favorite || a.notes != b.notes)
+        return false;
+    if (a.identities.size() != b.identities.size())
+        return false;
+    for (size_t i = 0; i < a.identities.size(); ++i) {
+        const HostIdentity& x = a.identities[i];
+        const HostIdentity& y = b.identities[i];
+        if (x.id != y.id || x.host_id != y.host_id || x.username != y.username || x.auth_method != y.auth_method ||
+            x.key_id != y.key_id || x.is_default != y.is_default)
+            return false;
+    }
+    return true;
 }
+
+void liveConnectHost(App& app, LiveBackend& b, const std::string& hostId, const std::string& identityId = "",
+                     bool forceReconnect = false);
+void liveReconnectTab(App& app, LiveBackend& b, int tabId);
 bool sameSnippet(const Snippet& a, const Snippet& b) {
     return a.name == b.name && a.command == b.command && a.description == b.description;
 }
@@ -1211,10 +1290,20 @@ void queueLiveSftpBatch(App& app, LiveBackend& b, TransferDir dir, std::vector<S
         failAll("Host is no longer available.");
         return;
     }
+    const HostIdentity* identPtr = nullptr;
+    if (!b.sftpIdentityId.empty())
+        identPtr = hostPtr->identityById(b.sftpIdentityId);
+    if (!identPtr)
+        identPtr = hostPtr->defaultIdentity();
+    if (!identPtr) {
+        failAll("This host has no saved user.");
+        return;
+    }
     Host host = *hostPtr;
+    HostIdentity identity = *identPtr;
     cppterm::SshAuth auth;
     std::string err;
-    if (!b.buildAuth(host, auth, err)) {
+    if (!b.buildAuth(host, identity, auth, err)) {
         wipeSshAuth(auth);
         failAll(err.empty() ? "Could not build SSH credentials." : err);
         return;
@@ -1431,7 +1520,13 @@ void syncForwards(App& app, LiveBackend& b) {
             app.fwdRunning.erase(id);
             continue;
         }
-        Tab* tab = app.terminalTabByHost(host->id);
+        const HostIdentity* ident = host->defaultIdentity();
+        if (!ident) {
+            app.fwdRunning.erase(id);
+            app.addToast(ToastKind::Info, "Add an SSH user to " + host->label + " first to start this forward.");
+            continue;
+        }
+        Tab* tab = app.terminalTabForIdentity(host->id, ident->username);
         if (!tab || tab->status != ConnStatus::Connected) {
             app.fwdRunning.erase(id);
             app.addToast(ToastKind::Info, "Connect to " + host->label + " first to start this forward.");
@@ -1439,7 +1534,7 @@ void syncForwards(App& app, LiveBackend& b) {
         }
         cppterm::SshAuth auth;
         std::string err;
-        if (!b.buildAuth(*host, auth, err)) {
+        if (!b.buildAuth(*host, *ident, auth, err)) {
             app.fwdRunning.erase(id);
             app.addToast(ToastKind::Danger, "Couldn't start " + f.name + ": " + err);
             continue;
@@ -1522,24 +1617,43 @@ QJsonObject buildExportData(App& app, LiveBackend& b, bool& ok, std::string& err
     for (auto& h : app.data.hosts)
         hosts.push_back(&h);
     std::sort(hosts.begin(), hosts.end(), [](const Host* a, const Host* b) {
-        return hostNaturalKey(a->hostname, a->port, a->username) < hostNaturalKey(b->hostname, b->port, b->username);
+        return hostNaturalKey(a->hostname, a->port) < hostNaturalKey(b->hostname, b->port);
     });
+    auto keyFingerprintFor = [&](const HostIdentity& ident) -> QJsonValue {
+        if (ident.auth_method == "key" && ident.key_id) {
+            const SshKey* k = nullptr;
+            for (auto& kk : app.data.keys)
+                if (kk.id == *ident.key_id)
+                    k = &kk;
+            return k ? json::str(k->fingerprint_sha256) : null;
+        }
+        return null;
+    };
     QJsonArray jh;
     for (auto* h : hosts) {
+        // Ensure there is at least a default identity to describe (defensive for legacy/empty hosts).
+        std::vector<HostIdentity> fallbackIdentities;
+        const std::vector<HostIdentity>* idents = &h->identities;
+        if (h->identities.empty()) {
+            HostIdentity synth;
+            synth.host_id = h->id;
+            synth.auth_method = "password";
+            synth.is_default = true;
+            fallbackIdentities.push_back(std::move(synth));
+            idents = &fallbackIdentities;
+        }
+        const HostIdentity* def = h->defaultIdentity();
+        if (!def && !idents->empty())
+            def = &idents->front();
+        if (!def)
+            continue;
         QJsonObject o;
         o.insert("label", json::str(h->label));
         o.insert("hostname", json::str(h->hostname));
         o.insert("port", json::integer(h->port));
-        o.insert("username", json::str(h->username));
-        o.insert("auth_method", json::str(h->auth_method));
-        if (h->auth_method == "key" && h->key_id) {
-            const SshKey* k = nullptr;
-            for (auto& kk : app.data.keys)
-                if (kk.id == *h->key_id)
-                    k = &kk;
-            o.insert("key_fingerprint", k ? json::str(k->fingerprint_sha256) : null);
-        } else
-            o.insert("key_fingerprint", null);
+        o.insert("username", json::str(def->username));
+        o.insert("auth_method", json::str(def->auth_method));
+        o.insert("key_fingerprint", keyFingerprintFor(*def));
         std::string gname = app.data.groupName(h->group_id);
         o.insert("group", gname.empty() ? null : json::str(gname));
         QJsonArray tags;
@@ -1548,16 +1662,33 @@ QJsonObject buildExportData(App& app, LiveBackend& b, bool& ok, std::string& err
         o.insert("tags", tags);
         o.insert("favorite", h->favorite);
         o.insert("notes", json::str(h->notes));
-        if (h->auth_method == "password" && !h->password_sealed.empty()) {
+        auto insertPassword = [&](QJsonObject& target, const HostIdentity& ident) -> bool {
+            if (ident.auth_method != "password" || ident.password_sealed.empty())
+                return true;
             std::string pw;
-            if (!b.vault.openSecretString("hosts", h->id, "password", h->password_sealed, pw)) {
+            if (!b.vault.openSecretString("hosts", ident.id, "password", ident.password_sealed, pw)) {
                 err = "Couldn't decrypt a host password for export.";
-                return data;
+                return false;
             }
-            o.insert("password", json::str(pw));
+            target.insert("password", json::str(pw));
             if (!pw.empty())
                 sodium_memzero(pw.data(), pw.size());
+            return true;
+        };
+        if (!insertPassword(o, *def))
+            return data;
+        QJsonArray jidents;
+        for (const auto& ident : *idents) {
+            QJsonObject io;
+            io.insert("username", json::str(ident.username));
+            io.insert("auth_method", json::str(ident.auth_method));
+            io.insert("key_fingerprint", keyFingerprintFor(ident));
+            if (!insertPassword(io, ident))
+                return data;
+            io.insert("is_default", &ident == def);
+            jidents.append(io);
         }
+        o.insert("identities", jidents);
         jh.append(o);
     }
     data.insert("hosts", jh);
@@ -1634,8 +1765,8 @@ QJsonObject buildExportData(App& app, LiveBackend& b, bool& ok, std::string& err
     std::sort(fwds.begin(), fwds.end(), [&](const PortForward* a, const PortForward* b) {
         auto ha = app.hostById(a->host_id);
         auto hb = app.hostById(b->host_id);
-        std::string ka = ha ? hostNaturalKey(ha->hostname, ha->port, ha->username) : "";
-        std::string kb = hb ? hostNaturalKey(hb->hostname, hb->port, hb->username) : "";
+        std::string ka = ha ? hostNaturalKey(ha->hostname, ha->port) : "";
+        std::string kb = hb ? hostNaturalKey(hb->hostname, hb->port) : "";
         std::string sa = ka + "|" + a->kind + "|" + lowerAscii(a->bind_host) + "|" + std::to_string(a->bind_port);
         std::string sb = kb + "|" + b->kind + "|" + lowerAscii(b->bind_host) + "|" + std::to_string(b->bind_port);
         return sa < sb;
@@ -1648,7 +1779,8 @@ QJsonObject buildExportData(App& app, LiveBackend& b, bool& ok, std::string& err
         QJsonObject host;
         host.insert("hostname", json::str(h->hostname));
         host.insert("port", json::integer(h->port));
-        host.insert("username", json::str(h->username));
+        const HostIdentity* hdef = h->defaultIdentity();
+        host.insert("username", json::str(hdef ? hdef->username : ""));
         QJsonObject o;
         o.insert("host", host);
         o.insert("name", json::str(f->name));
@@ -1790,6 +1922,10 @@ void liveSaveHost(App& app, LiveBackend& b, bool saveAndConnect) {
     auto& f = app.hostForm;
     f.errors = HostErrors{};
     f.actionError.clear();
+    for (auto& d : f.identities) {
+        d.usernameError.clear();
+        d.keyError.clear();
+    }
     if (trim(f.label).empty())
         f.errors.label = "Give this host a label.";
     else if (f.label.size() > 200)
@@ -1814,38 +1950,69 @@ void liveSaveHost(App& app, LiveBackend& b, bool saveAndConnect) {
     }
     if (!portOk || port < 1 || port > 65535)
         f.errors.port = "Use a port between 1 and 65535.";
-    std::string username = trim(f.username);
-    if (username.empty())
-        f.errors.username = "Enter the SSH username.";
-    std::optional<std::string> keyId;
-    if (f.auth == "key") {
-        if (!f.keyId || app.keyIndex(*f.keyId) < 0)
-            f.errors.key = "Choose a key, or generate one in the keychain.";
-        else
-            keyId = *f.keyId;
-    }
-    if (f.errors.any())
+
+    if (f.identities.empty()) {
+        f.actionError = "Add at least one SSH user for this host.";
         return;
+    }
+
+    bool identBad = false;
+    int firstBad = -1;
+    std::vector<std::string> seenUsers;
+    for (size_t i = 0; i < f.identities.size(); ++i) {
+        HostIdentityDraft& d = f.identities[i];
+        std::string uname = trim(d.username);
+        if (uname.empty()) {
+            d.usernameError = "Enter the SSH username.";
+        } else {
+            std::string key = lowerAscii(uname);
+            if (std::find(seenUsers.begin(), seenUsers.end(), key) != seenUsers.end())
+                d.usernameError = "Each user can appear only once on this host.";
+            else
+                seenUsers.push_back(key);
+        }
+        if (d.auth != "password" && d.auth != "key" && d.auth != "agent") {
+            if (d.keyError.empty())
+                d.keyError = "Choose how to sign in with this user.";
+        } else if (d.auth == "key") {
+            if (!d.keyId || app.keyIndex(*d.keyId) < 0)
+                d.keyError = "Choose a key, or generate one in the keychain.";
+        }
+        if (!d.usernameError.empty() || !d.keyError.empty()) {
+            identBad = true;
+            if (firstBad < 0)
+                firstBad = (int)i;
+        }
+    }
+    if (f.errors.any() || identBad) {
+        if (firstBad >= 0)
+            f.selectedIdentity = firstBad;
+        return;
+    }
+
     std::string label = trim(f.label);
-    std::string nat = hostNaturalKey(hostname, port, username);
+    std::string nat = hostNaturalKey(hostname, port);
     for (auto& h : app.data.hosts) {
         if (f.editing && h.id == *f.editing)
             continue;
-        if (hostNaturalKey(h.hostname, h.port, h.username) == nat) {
-            f.actionError = "A host with " + hostname + ":" + std::to_string(port) + " and user " + username +
-                            " already exists (" + h.label + ").";
+        if (hostNaturalKey(h.hostname, h.port) == nat) {
+            f.actionError = "A host with " + hostname + ":" + std::to_string(port) + " already exists (" + h.label +
+                            "). Edit that host to add another user.";
             return;
         }
     }
+
     Host h;
+    const Host* old = nullptr;
     int64_t nowMs = nowMillis();
     if (f.editing) {
-        Host* old = app.hostById(*f.editing);
-        if (!old) {
+        Host* oldPtr = app.hostById(*f.editing);
+        if (!oldPtr) {
             f.actionError = "That host no longer exists.";
             return;
         }
-        h = *old;
+        old = oldPtr;
+        h = *oldPtr;
         h.updated_at = nowMs;
     } else {
         h.id = newUuid();
@@ -1854,9 +2021,6 @@ void liveSaveHost(App& app, LiveBackend& b, bool saveAndConnect) {
     h.label = label;
     h.hostname = hostname;
     h.port = port;
-    h.username = username;
-    h.auth_method = f.auth;
-    h.key_id = f.auth == "key" ? keyId : std::nullopt;
     if (f.groupId && app.data.groupById(*f.groupId))
         h.group_id = *f.groupId;
     else
@@ -1864,33 +2028,119 @@ void liveSaveHost(App& app, LiveBackend& b, bool saveAndConnect) {
     h.tags = parseTagList(f.tags);
     h.favorite = f.favorite;
     h.notes = f.notes;
-    std::optional<std::string> pw;
-    if (f.auth == "password" && !f.password.empty())
-        pw = f.password;
+
+    std::vector<HostIdentity> newIdents;
+    newIdents.reserve(f.identities.size());
+    std::map<std::string, std::string> newPws;
+    for (auto& d : f.identities) {
+        HostIdentity ident;
+        ident.id = d.id.empty() ? newUuid() : d.id;
+        const HostIdentity* prev = old ? old->identityById(ident.id) : nullptr;
+        ident.host_id = h.id;
+        ident.username = trim(d.username);
+        ident.auth_method = d.auth;
+        ident.key_id = d.auth == "key" ? d.keyId : std::nullopt;
+        ident.created_at = prev ? prev->created_at : nowMs;
+        ident.updated_at = nowMs;
+        ident.is_default = d.isDefault;
+        if (d.auth == "password") {
+            if (!d.password.empty())
+                newPws[ident.id] = d.password;
+            else if (prev)
+                ident.password_sealed = prev->password_sealed;
+        }
+        newIdents.push_back(std::move(ident));
+    }
+    // Normalize exactly one default identity.
+    int defaultCount = 0;
+    int defaultIdx = -1;
+    for (size_t i = 0; i < newIdents.size(); ++i) {
+        if (newIdents[i].is_default) {
+            ++defaultCount;
+            if (defaultIdx < 0)
+                defaultIdx = (int)i;
+        }
+    }
+    if (defaultCount == 0) {
+        int pick = 0;
+        if (old) {
+            if (const HostIdentity* oldDef = old->defaultIdentity()) {
+                for (size_t i = 0; i < newIdents.size(); ++i)
+                    if (newIdents[i].id == oldDef->id) {
+                        pick = (int)i;
+                        break;
+                    }
+            }
+        }
+        newIdents[(size_t)pick].is_default = true;
+    } else if (defaultCount > 1) {
+        for (size_t i = 0; i < newIdents.size(); ++i)
+            if ((int)i != defaultIdx)
+                newIdents[i].is_default = false;
+    }
+    h.identities = std::move(newIdents);
+
+    int selIdx = f.selectedIdentity;
+    if (selIdx < 0 || selIdx >= (int)h.identities.size())
+        selIdx = 0;
+    std::string connectIdentityId = h.identities[(size_t)selIdx].id;
+    std::string hostId = h.id;
+
     std::string err;
-    if (!b.vault.saveHost(h, pw, &err)) {
-        f.actionError = "Couldn't save the host: " + err;
+    bool saved = b.vault.saveHost(h, newPws, &err);
+    for (auto& kv : newPws)
+        if (!kv.second.empty())
+            sodium_memzero(kv.second.data(), kv.second.size());
+    newPws.clear();
+    if (!saved) {
+        f.actionError = "Couldn't save the host: " + (err.empty() ? std::string("unknown error") : err);
         return;
     }
-    if (pw)
-        sodium_memzero(pw->data(), pw->size());
-    std::string hostId = h.id;
+    // Drop plaintext identity passwords from UI state after a successful save.
+    for (auto& d : f.identities)
+        if (!d.password.empty()) {
+            sodium_memzero(d.password.data(), d.password.size());
+            d.password.clear();
+        }
     reloadData(app, b);
     app.closeOverlay();
     app.addToast(ToastKind::Success, "Host saved");
-    if (saveAndConnect) {
-        if (Host* saved = app.hostById(hostId)) {
-            Tab* existing = app.terminalTabByHost(saved->id);
-            if (existing)
-                app.activateTab(existing->id, 0);
-            else {
-                int id = app.nextTabId++;
-                app.tabs.push_back(makeLiveTab(id, *saved, ConnStatus::Connecting));
-                app.activeTab = id;
-                app.focusedTerminal = id;
-                app.focusPane = 0;
-                b.connectHostAsync(app, *saved, id, false);
+
+    // Update tabs already bound to this host; close tabs whose identity was removed.
+    if (const Host* savedHost = app.hostById(hostId)) {
+        std::vector<int> toClose;
+        for (auto& t : app.tabs) {
+            if (!t.profile.host_id || *t.profile.host_id != hostId)
+                continue;
+            const HostIdentity* ident = nullptr;
+            if (t.profile.identity_id)
+                ident = savedHost->identityById(*t.profile.identity_id);
+            if (!ident)
+                ident = savedHost->identityByUsername(t.profile.username);
+            if (!ident) {
+                toClose.push_back(t.id);
+                continue;
             }
+            t.profile.label = savedHost->label;
+            t.profile.hostname = savedHost->hostname;
+            t.profile.port = savedHost->port;
+            t.profile.username = ident->username;
+            t.profile.identity_id = ident->id;
+            t.profile.home = ident->username == "root" ? "/root" : "/home/" + ident->username;
+        }
+        for (int tid : toClose)
+            app.closeTab(tid, true);
+    }
+
+    if (saveAndConnect) {
+        if (const Host* saved = app.hostById(hostId)) {
+            std::string identId = connectIdentityId;
+            if (identId.empty() || !saved->identityById(identId)) {
+                const HostIdentity* def = saved->defaultIdentity();
+                identId = def ? def->id : "";
+            }
+            if (!identId.empty())
+                liveConnectHost(app, b, hostId, identId, false);
         }
     }
 }
@@ -1905,7 +2155,7 @@ void liveDeleteHost(App& app, LiveBackend& b) {
         if (t.profile.host_id && *t.profile.host_id == id)
             bound.push_back(t.id);
     for (int tid : bound)
-        app.closeTab(tid);
+        app.closeTab(tid, true);
     std::string err;
     if (!b.vault.deleteHost(id, &err)) {
         app.hostForm.actionError = "Couldn't delete the host: " + err;
@@ -1920,6 +2170,91 @@ void liveKeychainSubmit(App& app, LiveBackend& b) {
     auto& kc = app.keychain;
     kc.nameError.clear();
     kc.actionError.clear();
+
+    if (kc.form == KeyForm::Import) {
+        std::string path = trim(kc.importPath);
+        if (path.empty()) {
+            kc.actionError = "Choose a private key file, or scan your .ssh folder.";
+            return;
+        }
+        cppterm::ImportedKeyInfo info;
+        std::string err;
+        if (!cppterm::readOpenSshPrivateKey(path, info, err)) {
+            kc.actionError = err.empty() ? "Couldn't read that key file." : err;
+            return;
+        }
+        auto wipeArmor = [&]() {
+            if (!info.private_key_openssh.empty()) {
+                sodium_memzero(info.private_key_openssh.data(), info.private_key_openssh.size());
+                info.private_key_openssh.clear();
+            }
+        };
+        if (info.encrypted && kc.passphrase.empty()) {
+            kc.actionError = "Enter the passphrase for this encrypted key.";
+            wipeArmor();
+            return;
+        }
+        std::string name = trim(kc.name);
+        if (name.empty()) {
+            size_t slash = path.find_last_of("/\\");
+            std::string file = slash == std::string::npos ? path : path.substr(slash + 1);
+            size_t dot = file.rfind('.');
+            name = trim((dot != std::string::npos && dot > 0) ? file.substr(0, dot) : file);
+            if (name.empty())
+                name = "imported-key";
+            kc.name = name;
+        }
+        for (auto& k : app.data.keys)
+            if (lowerAscii(k.name) == lowerAscii(name)) {
+                kc.nameError = "A key with this name already exists.";
+                wipeArmor();
+                return;
+            }
+        for (auto& k : app.data.keys)
+            if (k.fingerprint_sha256 == info.fingerprint_sha256) {
+                kc.actionError = "This key is already in your keychain.";
+                wipeArmor();
+                return;
+            }
+        SshKey newKey;
+        newKey.name = name;
+        newKey.key_type = info.key_type;
+        newKey.fingerprint_sha256 = info.fingerprint_sha256;
+        newKey.public_key = info.public_key;
+        newKey.has_passphrase = info.encrypted;
+        std::optional<std::string> pass;
+        if (info.encrypted)
+            pass = kc.passphrase;
+        bool saved = b.vault.saveKey(newKey, info.private_key_openssh, pass, true, &err);
+        wipeArmor();
+        if (pass && !pass->empty())
+            sodium_memzero(pass->data(), pass->size());
+        pass.reset();
+        if (!saved) {
+            kc.actionError = "Couldn't save the imported key: " + (err.empty() ? std::string("unknown error") : err);
+            return;
+        }
+        std::string newId = newKey.id;
+        reloadData(app, b);
+        kc.selected = newId;
+        kc.form = KeyForm::None;
+        if (!kc.passphrase.empty())
+            sodium_memzero(kc.passphrase.data(), kc.passphrase.size());
+        kc.name.clear();
+        kc.passphrase.clear();
+        kc.keyText.clear();
+        kc.importPath.clear();
+        kc.importCandidates.clear();
+        kc.importKeyType.clear();
+        kc.importFingerprint.clear();
+        kc.importPublicKey.clear();
+        kc.importEncrypted = false;
+        kc.nameError.clear();
+        kc.actionError.clear();
+        app.addToast(ToastKind::Success, "Key imported");
+        return;
+    }
+
     std::string name = trim(kc.name);
     if (name.empty()) {
         kc.nameError = "Give this key a name.";
@@ -1930,11 +2265,6 @@ void liveKeychainSubmit(App& app, LiveBackend& b) {
             kc.nameError = "A key with this name already exists.";
             return;
         }
-    if (kc.form == KeyForm::Import) {
-        kc.actionError =
-            "Importing existing key files isn't available in this build yet. Generate a new Ed25519 key instead.";
-        return;
-    }
     if (!kc.passphrase.empty()) {
         kc.actionError =
             "Passphrase-protected generated keys aren't supported in this build yet. Leave the passphrase blank.";
@@ -1970,11 +2300,12 @@ void liveKeychainRemove(App& app, LiveBackend& b) {
         if (k.id == id)
             label = k.name;
     std::vector<std::string> users;
-    for (auto& h : app.data.hosts)
-        if (h.key_id && *h.key_id == id)
-            users.push_back(h.label);
+    for (const auto& h : app.data.hosts)
+        for (const auto& ident : h.identities)
+            if (ident.auth_method == "key" && ident.key_id && *ident.key_id == id)
+                users.push_back(h.label + " / " + ident.username);
     if (!users.empty()) {
-        std::string msg = "Can't remove " + label + ". It's used by " + std::to_string(users.size()) + " host" +
+        std::string msg = "Can't remove " + label + ". It's used by " + std::to_string(users.size()) + " host user" +
                           (users.size() == 1 ? "" : "s") + ": ";
         for (size_t i = 0; i < users.size(); ++i) {
             if (i)
@@ -1996,24 +2327,29 @@ void liveKeychainRemove(App& app, LiveBackend& b) {
     app.addToast(ToastKind::Success, "Key removed");
 }
 
-void liveConnectHost(App& app, LiveBackend& b, const std::string& hostId, bool forceNew = false) {
+void liveConnectHost(App& app, LiveBackend& b, const std::string& hostId, const std::string& identityId,
+                     bool forceReconnect) {
     Host* host = app.hostById(hostId);
     if (!host)
         return;
-    if (!forceNew) {
-        if (Tab* existing = app.terminalTabByHost(hostId)) {
-            app.activateTab(existing->id, 0);
-            app.overlay = Overlay::None;
-            return;
-        }
+    const HostIdentity* identity = identityId.empty() ? host->defaultIdentity() : host->identityById(identityId);
+    if (!identity)
+        return;
+    // Same user on the same host always reuses its existing tab.
+    if (Tab* existing = app.terminalTabForIdentity(host->id, identity->username)) {
+        app.activateTab(existing->id, 0);
+        app.overlay = Overlay::None;
+        if (forceReconnect && existing->status != ConnStatus::Connected && existing->status != ConnStatus::Connecting)
+            liveReconnectTab(app, b, existing->id);
+        return;
     }
     int id = app.nextTabId++;
-    app.tabs.push_back(makeLiveTab(id, *host, ConnStatus::Connecting));
+    app.tabs.push_back(makeLiveTab(id, *host, *identity, ConnStatus::Connecting));
     app.activeTab = id;
     app.focusedTerminal = id;
     app.focusPane = 0;
     app.overlay = Overlay::None;
-    b.connectHostAsync(app, *host, id, false);
+    b.connectHostAsync(app, *host, *identity, id, false);
 }
 
 void liveReconnectTab(App& app, LiveBackend& b, int tabId) {
@@ -2028,10 +2364,24 @@ void liveReconnectTab(App& app, LiveBackend& b, int tabId) {
         tb->error = "This host was deleted.";
         return;
     }
+    const HostIdentity* ident = nullptr;
+    if (tb->profile.identity_id)
+        ident = host->identityById(*tb->profile.identity_id);
+    if (!ident)
+        ident = host->identityByUsername(tb->profile.username);
+    if (!ident)
+        ident = host->defaultIdentity();
+    if (!ident) {
+        tb->status = ConnStatus::Failed;
+        tb->error = "This host has no saved user.";
+        return;
+    }
     b.closePane(tabId);
     tb->status = ConnStatus::Connecting;
     tb->error.clear();
-    b.connectHostAsync(app, *host, tabId, false);
+    tb->profile.identity_id = ident->id;
+    tb->profile.username = ident->username;
+    b.connectHostAsync(app, *host, *ident, tabId, false);
 }
 
 void execLiveSnippet(App& app, LiveBackend& b, bool run) {
@@ -2485,6 +2835,7 @@ void syncPendingPrompt(App& app, LiveBackend& b) {
         b.pendingSsh.reset();
         b.pendingPromptTabId = -1;
         b.pendingPromptHostId.clear();
+        b.pendingPromptIdentityId.clear();
     }
 }
 
@@ -2727,6 +3078,7 @@ bool LiveBackend::handleLiveCommand(App& app, const std::string& id) {
         }
         pendingPromptTabId = -1;
         pendingPromptHostId.clear();
+        pendingPromptIdentityId.clear();
         app.hostKey.active = false;
         app.closeOverlay();
         app.addToast(ToastKind::Info, "Host key was not trusted");
@@ -2760,6 +3112,7 @@ bool LiveBackend::handleLiveCommand(App& app, const std::string& id) {
         pendingSsh.reset();
         pendingPromptTabId = -1;
         pendingPromptHostId.clear();
+        pendingPromptIdentityId.clear();
         app.hostKey.active = false;
         app.closeOverlay();
         if (auto* tb = app.tabById(tabId)) {
@@ -2773,9 +3126,12 @@ bool LiveBackend::handleLiveCommand(App& app, const std::string& id) {
     if (id == "hostkey:replace") {
         if (!app.hostKey.ack)
             return false;
-        Host* h = app.hostById(pendingPromptHostId.empty() ? app.hostKey.hostId.value_or("") : pendingPromptHostId);
+        std::string lookupHostId = pendingPromptHostId.empty() ? app.hostKey.hostId.value_or("") : pendingPromptHostId;
+        Host* h = app.hostById(lookupHostId);
         if (!h)
             return false;
+        std::string hostId = h->id;
+        std::string identityId = pendingPromptIdentityId;
         std::string err;
         bool updated = false;
         for (auto& kh : app.data.known_hosts) {
@@ -2793,11 +3149,17 @@ bool LiveBackend::handleLiveCommand(App& app, const std::string& id) {
                 break;
             }
         }
+        if (pendingSsh)
+            pendingSsh->close();
+        pendingSsh.reset();
+        pendingPromptTabId = -1;
+        pendingPromptHostId.clear();
+        pendingPromptIdentityId.clear();
         app.hostKey.active = false;
         app.closeOverlay();
         if (updated)
             app.addToast(ToastKind::Success, "Trusted key replaced — connecting");
-        liveConnectHost(app, *this, h->id, true);
+        liveConnectHost(app, *this, hostId, identityId, true);
         return true;
     }
 
@@ -2823,6 +3185,13 @@ bool LiveBackend::handleLiveCommand(App& app, const std::string& id) {
     }
 
     // ---- Connect / reconnect ----
+    if (starts("host-identity:")) {
+        std::string rest = id.substr(14);
+        size_t colon = rest.find(':');
+        if (colon != std::string::npos)
+            liveConnectHost(app, *this, rest.substr(0, colon), rest.substr(colon + 1));
+        return true;
+    }
     if (starts("host-row:")) {
         liveConnectHost(app, *this, id.substr(9));
         return true;
@@ -2865,29 +3234,74 @@ bool LiveBackend::handleLiveCommand(App& app, const std::string& id) {
             size_t sl = hd.find_last_of("/\\");
             user = sl == std::string::npos ? hd : hd.substr(sl + 1);
         }
+        // Match by server (hostname + port), not username: one host can hold many users.
+        const std::string natural = hostNaturalKey(hp, port);
+        Host* existing = nullptr;
         for (auto& h : app.data.hosts)
-            if (normalizeHostname(h.hostname) == normalizeHostname(hp) && h.port == port &&
-                lowerAscii(h.username) == lowerAscii(user)) {
-                liveConnectHost(app, *this, h.id);
+            if (hostNaturalKey(h.hostname, h.port) == natural) {
+                existing = &h;
+                break;
+            }
+        if (existing) {
+            if (const HostIdentity* ident = existing->identityByUsername(user)) {
+                liveConnectHost(app, *this, existing->id, ident->id);
                 return true;
             }
+            // Add a new user identity to the existing host.
+            Host updated = *existing;
+            HostIdentity ni;
+            ni.id = newUuid();
+            ni.host_id = updated.id;
+            ni.username = user;
+            ni.auth_method = "password";
+            ni.is_default = false;
+            ni.created_at = ni.updated_at = nowMillis();
+            updated.identities.push_back(ni);
+            std::string err;
+            if (!vault.saveHost(updated, {}, &err)) {
+                app.addToast(ToastKind::Danger, "Couldn't save the host: " + err);
+                return true;
+            }
+            std::string hostId = updated.id;
+            std::string newIdentId = ni.id;
+            reloadData(app, *this);
+            app.addToast(ToastKind::Info, "Saved " + user + "@" + hp + " - set a password or key in the host editor");
+            app.openHostEditor(hostId, "search-trigger");
+            if (Host* sh = app.hostById(hostId)) {
+                for (size_t i = 0; i < sh->identities.size(); ++i)
+                    if (sh->identities[i].id == newIdentId) {
+                        app.hostForm.selectedIdentity = (int)i;
+                        break;
+                    }
+            }
+            return true;
+        }
         // Save a host without a password so the user can edit it.
         Host h;
         h.id = newUuid();
         h.label = hp;
         h.hostname = hp;
         h.port = port;
-        h.username = user;
-        h.auth_method = "password";
-        h.created_at = h.updated_at = nowMillis();
+        int64_t stamp = nowMillis();
+        h.created_at = h.updated_at = stamp;
+        HostIdentity ident;
+        ident.id = newUuid();
+        ident.host_id = h.id;
+        ident.username = user;
+        ident.auth_method = "password";
+        ident.is_default = true;
+        ident.created_at = ident.updated_at = stamp;
+        h.identities.push_back(ident);
         std::string err;
-        if (!vault.saveHost(h, std::nullopt, &err)) {
+        if (!vault.saveHost(h, {}, &err)) {
             app.addToast(ToastKind::Danger, "Couldn't save the host: " + err);
             return true;
         }
+        std::string hostId = h.id;
         reloadData(app, *this);
-        app.addToast(ToastKind::Info, "Saved " + h.label + " — set a password or key in the host editor");
-        app.openHostEditor(h.id, "search-trigger");
+        app.addToast(ToastKind::Info, "Saved " + user + "@" + hp + " - set a password or key in the host editor");
+        app.openHostEditor(hostId, "search-trigger");
+        app.hostForm.selectedIdentity = 0;
         return true;
     }
 
@@ -3058,7 +3472,7 @@ bool LiveBackend::persistAfterDispatch(App& app) {
         if (!exists && vault.deleteForward(pf.id, &err))
             dataChanged = true;
     }
-    // Hosts (public fields; password edits go through liveSaveHost).
+    // Hosts (public fields; password and identity edits go through liveSaveHost / quick connect).
     for (auto& h : app.data.hosts) {
         const Host* old = nullptr;
         for (auto& ph : persisted.hosts)
@@ -3069,10 +3483,10 @@ bool LiveBackend::persistAfterDispatch(App& app) {
         if (!old) {
             if (h.id.empty())
                 h.id = newUuid();
-            if (vault.saveHost(h, std::nullopt, &err))
+            if (vault.saveHost(h, {}, &err))
                 dataChanged = true;
         } else if (!sameHostPublic(h, *old)) {
-            if (vault.saveHost(h, std::nullopt, &err))
+            if (vault.saveHost(h, {}, &err))
                 dataChanged = true;
         }
     }

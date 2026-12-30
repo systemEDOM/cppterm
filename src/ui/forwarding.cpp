@@ -427,7 +427,8 @@ void paintForwardingImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
                             g.fillRound(row, metrics::R_XS, fill);
                         float ix = row.x + 7.0f, iw = row.w - 14.0f;
                         widgets::radioDot(g, ix, row.y + (hRowH - 14.0f) * 0.5f, selected, t, 14.0f);
-                        std::string target = hostTarget(host.hostname, host.port, host.username);
+                        const HostIdentity* ident = host.defaultIdentity();
+                        std::string target = hostTarget(host.hostname, host.port, ident ? ident->username : "");
                         float tw = std::min(g.textWidth(target, ts::MONO_MICRO), 140.0f);
                         float tx2 = ix + iw - tw;
                         float lx = ix + 14.0f + 8.0f;

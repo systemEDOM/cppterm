@@ -1,5 +1,6 @@
 // Keychain and Known hosts overlays (immediate-mode Qt implementation).
 #include "app/app.h"
+#include "core/key_import.h"
 #include "ui/screen_helpers.h"
 #include "platform/platform.h"
 #include <algorithm>
@@ -13,6 +14,9 @@ using namespace cppterm::ui;
 namespace {
 
 const TextStyle PUB_KEY_STYLE{FontFace::MonoRegular, 11.5f, 17.5f, 0.0f};
+constexpr int kMaxImportCandidatesShown = 8;
+constexpr float kCandidateRowH = 44.0f;
+
 // Shorten the middle of a string (fingerprints) so the tail stays visible.
 std::string ellipsizeMiddle(Gfx& g, const std::string& s, const TextStyle& st, float maxW) {
     if (g.textWidth(s, st) <= maxW)
@@ -30,23 +34,55 @@ std::string ellipsizeMiddle(Gfx& g, const std::string& s, const TextStyle& st, f
     return ell;
 }
 
+// Truncate multi-line text (public key previews) to maxLines with a trailing ellipsis.
+std::string truncateToLines(Gfx& g, std::string s, const TextStyle& st, float w, int maxLines) {
+    if (s.empty() || w <= 1.0f)
+        return s;
+    const float maxH = (float)maxLines * st.lh;
+    if (wrapH(g, s, st, w) <= maxH + 0.5f)
+        return s;
+    const std::string ell = "\xE2\x80\xA6";
+    while (!s.empty()) {
+        s.pop_back();
+        while (!s.empty() && ((unsigned char)s.back() & 0xC0) == 0x80)
+            s.pop_back();
+        std::string cand = s + ell;
+        if (wrapH(g, cand, st, w) <= maxH + 0.5f)
+            return cand;
+    }
+    return ell;
+}
+
+// File name without directory or extension ("C:\Users\me\.ssh\id_ed25519" -> "id_ed25519").
+std::string fileStem(const std::string& path) {
+    size_t cut = path.find_last_of("/\\");
+    std::string base = cut == std::string::npos ? path : path.substr(cut + 1);
+    size_t dot = base.find_last_of('.');
+    if (dot != std::string::npos && dot > 0)
+        base = base.substr(0, dot);
+    return base;
+}
+
 // Clipboard (native implementation lives in platform_*.cpp).
 void clipWrite(const std::string& utf8) {
     platform::clipboardWrite(utf8);
 }
 
+// One label per host user that authenticates with this key.
 std::vector<std::string> hostsUsingKey(const App& app, const std::string& keyId) {
     std::vector<std::string> labels;
     for (const auto& h : app.data.hosts) {
-        if (h.key_id && *h.key_id == keyId)
-            labels.push_back(h.label);
+        for (const auto& ident : h.identities) {
+            if (ident.key_id && *ident.key_id == keyId)
+                labels.push_back(h.label + " / " + ident.username);
+        }
     }
     return labels;
 }
 
 std::string usedByMessage(const std::string& keyName, const std::vector<std::string>& labels) {
     std::string msg = "Can't remove " + keyName + ". It is used by " + std::to_string(labels.size()) +
-                      (labels.size() == 1 ? " host: " : " hosts: ");
+                      (labels.size() == 1 ? " host user: " : " host users: ");
     for (size_t i = 0; i < labels.size(); ++i) {
         if (i)
             msg += ", ";
@@ -61,36 +97,85 @@ std::string usedByMessage(const std::string& keyName, const std::vector<std::str
 struct KeyFormLayout {
     float w = 0, innerW = 0;
     bool generating = true;
-    std::string hint, help;
-    float captionH = 0, segH = 0, nameErrH = 0, nameBlockH = 0, passHintH = 0, passBlockH = 0, helpH = 0;
+    // shared field metrics
+    float captionH = 0, nameErrH = 0, nameBlockH = 0, passHintH = 0, passBlockH = 0;
     float actionsH = 28.0f;
     float h = 0;
+    // generate
+    std::string hint, help;
+    float helpH = 0;
+    // import
+    std::string importHelp, passHint;
+    float importHelpH = 0;
+    float importButtonsH = 0;
+    bool wrapButtons = false;
+    float sourceH = 20.0f;
+    bool hasPreview = false;
+    float previewH = 0, fpTextH = 0, pubTextH = 0;
+    int shownCandidates = 0;
+    float candidatesH = 0, moreH = 0;
+    float importDetailsH = 0;
 };
 
-KeyFormLayout layoutKeyForm(Gfx& g, const App& app, float w) {
+KeyFormLayout layoutKeyForm(Gfx& g, Ui& ui, const App& app, float w) {
     KeyFormLayout m;
     const KeychainState& kc = app.keychain;
     m.w = w;
     m.innerW = w - 28.0f;
     m.generating = kc.form == KeyForm::Generate;
-    m.hint = m.generating ? "Optional. Leave blank for a key without a passphrase."
-                          : "Required only if the imported key is protected.";
-    m.help =
-        m.generating
-            ? "The private half is sealed in the vault immediately. Only the public key and fingerprint are shown here."
-            : "In the wired app this reads a key file from disk and seals it into the vault. The demo creates a "
-              "synthetic key record and never touches your filesystem.";
     m.captionH = ts::SMALL_MEDIUM.lh;
-    m.segH = m.generating ? 0.0f : 30.0f;
-    m.nameErrH = wrapH(g, kc.nameError, ts::SMALL, m.innerW);
+    m.nameErrH = kc.nameError.empty() ? 0.0f : wrapH(g, kc.nameError, ts::SMALL, m.innerW);
     m.nameBlockH = ts::LABEL.lh + 5.0f + metrics::INPUT_H + (m.nameErrH > 0.0f ? 5.0f + m.nameErrH : 0.0f);
-    m.passHintH = wrapH(g, m.hint, ts::SMALL, m.innerW);
+    if (m.generating) {
+        m.hint = "Optional. Leave blank for a key without a passphrase.";
+        m.passHint = m.hint;
+        m.help =
+            "The private half is sealed in the vault immediately. Only the public key and fingerprint are shown here.";
+        m.passHintH = wrapH(g, m.hint, ts::SMALL, m.innerW);
+        m.passBlockH = ts::LABEL.lh + 5.0f + metrics::INPUT_H + 5.0f + m.passHintH;
+        m.helpH = wrapH(g, m.help, ts::SMALL, m.innerW);
+        float total = 14.0f + m.captionH;
+        total += 11.0f + m.nameBlockH + 11.0f + m.passBlockH + 11.0f + m.helpH + 11.0f + m.actionsH + 14.0f;
+        m.h = total;
+        return m;
+    }
+    // Import: choose a file or scan ~/.ssh, preview the parsed key, then name it.
+    m.importHelp =
+        "Choose a private key file, or scan ~/.ssh. The public key and fingerprint are read from the private "
+        "key; a .pub sibling is optional and detected automatically.";
+    m.importHelpH = wrapH(g, m.importHelp, ts::SMALL, m.innerW);
+    m.passHint = "Required only for encrypted keys. Stored sealed in the vault and used when connecting.";
+    float b1 = widgets::btnWidth(ui, "Choose private key\xE2\x80\xA6", true, true);
+    float b2 = widgets::btnWidth(ui, "Scan ~/.ssh", true, true);
+    m.wrapButtons = b1 + 6.0f + b2 > m.innerW;
+    m.importButtonsH = m.wrapButtons ? 28.0f + 6.0f + 28.0f : 28.0f;
+    m.passHintH = wrapH(g, m.passHint, ts::SMALL, m.innerW);
     m.passBlockH = ts::LABEL.lh + 5.0f + metrics::INPUT_H + 5.0f + m.passHintH;
-    m.helpH = wrapH(g, m.help, ts::SMALL, m.innerW);
-    float total = 14.0f + m.captionH;
-    if (m.segH > 0.0f)
-        total += 11.0f + m.segH;
-    total += 11.0f + m.nameBlockH + 11.0f + m.passBlockH + 11.0f + m.helpH + 11.0f + m.actionsH + 14.0f;
+
+    float details = m.sourceH;
+    m.hasPreview = !kc.importFingerprint.empty();
+    if (m.hasPreview) {
+        m.fpTextH = wrapH(g, kc.importFingerprint, PUB_KEY_STYLE, m.innerW - 24.0f);
+        float pubH = 0.0f;
+        if (!kc.importPublicKey.empty()) {
+            std::string pub = truncateToLines(g, kc.importPublicKey, PUB_KEY_STYLE, m.innerW - 24.0f, 2);
+            m.pubTextH = wrapH(g, pub, PUB_KEY_STYLE, m.innerW - 24.0f);
+            pubH = 8.0f + ts::LABEL.lh + 4.0f + m.pubTextH;
+        }
+        m.previewH = 12.0f + 20.0f + 8.0f + ts::LABEL.lh + 4.0f + m.fpTextH + pubH + 12.0f;
+        details += 8.0f + m.previewH;
+    }
+    int totalCand = (int)kc.importCandidates.size();
+    m.shownCandidates = std::min(totalCand, kMaxImportCandidatesShown);
+    if (m.shownCandidates > 0) {
+        float labelBlock = 8.0f + ts::LABEL.lh + 6.0f;
+        m.candidatesH = (float)m.shownCandidates * kCandidateRowH + (float)(m.shownCandidates - 1) * 2.0f;
+        m.moreH = totalCand > m.shownCandidates ? 6.0f + ts::SMALL.lh : 0.0f;
+        details += labelBlock + m.candidatesH + m.moreH;
+    }
+    m.importDetailsH = details;
+    float total = 14.0f + m.captionH + 8.0f + m.importHelpH + 10.0f + m.importButtonsH + 10.0f + details + 12.0f;
+    total += m.nameBlockH + 11.0f + m.passBlockH + 11.0f + m.actionsH + 14.0f;
     m.h = total;
     return m;
 }
@@ -102,22 +187,14 @@ void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, 
     g.fillRound(card, metrics::R_MD, t.raised);
     g.strokeRound(card, metrics::R_MD, t.hairline, 1.0f);
     float ix = x + 14.0f, iw = m.innerW, cy = y + 14.0f;
-    g.drawText(Rect(ix, cy, iw, m.captionH), m.generating ? "Generate a new Ed25519 key" : "Import an existing key",
-               ts::SMALL_MEDIUM, t.text_soft, HAlign::Left, VAlign::Middle);
-    cy += m.captionH + 11.0f;
-    if (m.segH > 0.0f) {
-        widgets::segmented(ui, "key-import-type", ix, cy, 260.0f, {"Ed25519", "RSA 4096"},
-                           std::clamp(kc.importType, 0, 1), t);
-        cy += 30.0f + 11.0f;
-    }
-    // Key name
-    {
+
+    auto drawNameField = [&]() {
         bool err = !kc.nameError.empty();
         g.drawText(Rect(ix, cy, iw, ts::LABEL.lh), "Key name", ts::LABEL, err ? t.danger_text : t.text_soft,
                    HAlign::Left, VAlign::Middle);
         cy += ts::LABEL.lh + 5.0f;
-        widgets::textField(ui, "keychain:name", Rect(ix, cy, iw, metrics::INPUT_H), kc.name, "e.g. release-signing", t,
-                           false, err);
+        widgets::textField(ui, "keychain:name", Rect(ix, cy, iw, metrics::INPUT_H), kc.name,
+                           m.generating ? "e.g. release-signing" : "id_ed25519", t, false, err);
         cy += metrics::INPUT_H;
         if (err) {
             cy += 5.0f;
@@ -126,22 +203,159 @@ void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, 
             cy += m.nameErrH;
         }
         cy += 11.0f;
-    }
-    // Passphrase
-    {
+    };
+    auto drawPassField = [&]() {
         g.drawText(Rect(ix, cy, iw, ts::LABEL.lh), "Passphrase", ts::LABEL, t.text_soft, HAlign::Left, VAlign::Middle);
         cy += ts::LABEL.lh + 5.0f;
-        widgets::textField(ui, "keychain:passphrase", Rect(ix, cy, iw, metrics::INPUT_H), kc.passphrase, "Optional", t,
+        std::string placeholder =
+            m.generating ? "Optional"
+                         : (kc.importEncrypted ? "Required for this encrypted key" : "Only if the key is encrypted");
+        widgets::textField(ui, "keychain:passphrase", Rect(ix, cy, iw, metrics::INPUT_H), kc.passphrase, placeholder, t,
                            false, false, true, false);
         cy += metrics::INPUT_H + 5.0f;
-        g.drawText(Rect(ix, cy, iw, m.passHintH + 1.0f), m.hint, ts::SMALL, t.muted, HAlign::Left, VAlign::Top,
+        g.drawText(Rect(ix, cy, iw, m.passHintH + 1.0f), m.passHint, ts::SMALL, t.muted, HAlign::Left, VAlign::Top,
                    (unsigned)TextFlags::Wrap);
         cy += m.passHintH + 11.0f;
+    };
+
+    g.drawText(Rect(ix, cy, iw, m.captionH), m.generating ? "Generate a new Ed25519 key" : "Import an existing key",
+               ts::SMALL_MEDIUM, t.text_soft, HAlign::Left, VAlign::Middle);
+
+    if (m.generating) {
+        cy += m.captionH + 11.0f;
+        drawNameField();
+        drawPassField();
+        g.drawText(Rect(ix, cy, iw, m.helpH + 1.0f), m.help, ts::SMALL, t.muted, HAlign::Left, VAlign::Top,
+                   (unsigned)TextFlags::Wrap);
+        cy += m.helpH + 11.0f;
+    } else {
+        cy += m.captionH + 8.0f;
+        g.drawText(Rect(ix, cy, iw, m.importHelpH + 1.0f), m.importHelp, ts::SMALL, t.muted, HAlign::Left, VAlign::Top,
+                   (unsigned)TextFlags::Wrap);
+        cy += m.importHelpH + 10.0f;
+
+        // Source pickers
+        {
+            float b1W = widgets::btnWidth(ui, "Choose private key\xE2\x80\xA6", true, true);
+            float b2W = widgets::btnWidth(ui, "Scan ~/.ssh", true, true);
+            const char* pickLabel = "Choose private key\xE2\x80\xA6";
+            if (!m.wrapButtons) {
+                widgets::btn(ui, "key-form:pick-file", Rect(ix, cy, b1W, 28.0f), pickLabel, BtnKind::Secondary, t, true,
+                             true, Icon::FileText, 14.0f);
+                widgets::btn(ui, "key-form:scan-ssh", Rect(ix + b1W + 6.0f, cy, b2W, 28.0f), "Scan ~/.ssh",
+                             BtnKind::Secondary, t, true, true, Icon::Search, 14.0f);
+            } else {
+                widgets::btn(ui, "key-form:pick-file", Rect(ix, cy, b1W, 28.0f), pickLabel, BtnKind::Secondary, t, true,
+                             true, Icon::FileText, 14.0f);
+                widgets::btn(ui, "key-form:scan-ssh", Rect(ix, cy + 34.0f, b2W, 28.0f), "Scan ~/.ssh",
+                             BtnKind::Secondary, t, true, true, Icon::Search, 14.0f);
+            }
+            cy += m.importButtonsH + 10.0f;
+        }
+
+        // Selected source
+        {
+            bool hasPath = !kc.importPath.empty();
+            std::string src = hasPath ? kc.importPath : "No private key selected yet.";
+            drawIcon(g, Icon::FileText, Rect(ix, cy + 3.0f, 14.0f, 14.0f), hasPath ? t.muted : t.faint);
+            g.drawText(Rect(ix + 14.0f + 7.0f, cy, iw - 21.0f, m.sourceH), src, ts::SMALL,
+                       hasPath ? t.text_soft : t.faint, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+            cy += m.sourceH;
+        }
+
+        // Preview card for the parsed key
+        if (m.hasPreview) {
+            cy += 8.0f;
+            Rect pc(ix, cy, iw, m.previewH);
+            g.fillRound(pc, metrics::R_MD, t.input_bg);
+            g.strokeRound(pc, metrics::R_MD, t.hairline, 1.0f);
+            float px = ix + 12.0f, py = cy + 12.0f, pw = iw - 24.0f;
+            float bx = px;
+            if (!kc.importKeyType.empty())
+                bx += widgets::drawBadge(g, bx, py, kc.importKeyType, BadgeTone::Accent, t) + 6.0f;
+            widgets::drawBadge(g, bx, py, kc.importEncrypted ? "Passphrase required" : "No passphrase",
+                               kc.importEncrypted ? BadgeTone::Info : BadgeTone::Neutral, t);
+            py += 20.0f + 8.0f;
+            g.drawText(Rect(px, py, pw, ts::LABEL.lh), "Fingerprint", ts::LABEL, t.text_soft, HAlign::Left,
+                       VAlign::Middle);
+            py += ts::LABEL.lh + 4.0f;
+            g.drawText(Rect(px, py, pw, m.fpTextH + 1.0f), kc.importFingerprint, PUB_KEY_STYLE, t.text, HAlign::Left,
+                       VAlign::Top, (unsigned)TextFlags::Wrap);
+            py += m.fpTextH;
+            if (!kc.importPublicKey.empty()) {
+                py += 8.0f;
+                g.drawText(Rect(px, py, pw, ts::LABEL.lh), "Public key", ts::LABEL, t.text_soft, HAlign::Left,
+                           VAlign::Middle);
+                py += ts::LABEL.lh + 4.0f;
+                std::string pub = truncateToLines(g, kc.importPublicKey, PUB_KEY_STYLE, pw, 2);
+                g.drawText(Rect(px, py, pw, m.pubTextH + 1.0f), pub, PUB_KEY_STYLE, t.text_soft, HAlign::Left,
+                           VAlign::Top, (unsigned)TextFlags::Wrap);
+            }
+            cy += m.previewH;
+        }
+
+        // Candidate list from scanning ~/.ssh
+        if (m.shownCandidates > 0) {
+            cy += 8.0f;
+            g.drawText(Rect(ix, cy, iw, ts::LABEL.lh), "Keys found in ~/.ssh", ts::LABEL, t.text_soft, HAlign::Left,
+                       VAlign::Middle);
+            cy += ts::LABEL.lh + 6.0f;
+            for (int i = 0; i < m.shownCandidates; ++i) {
+                if (i)
+                    cy += 2.0f;
+                const KeyImportCandidate& c = kc.importCandidates[(size_t)i];
+                Rect row(ix, cy, iw, kCandidateRowH);
+                std::string rid = "key-import-pick:" + std::to_string(i);
+                bool sel = !kc.importPath.empty() && c.path == kc.importPath;
+                bool hover = ui.isHot(rid), press = ui.isActive(rid);
+                Color fill = Color::transparent();
+                if (sel)
+                    fill = press ? t.press : hover ? t.accent.withA(0.18f) : t.accent_soft;
+                else
+                    fill = press ? t.press : hover ? t.hover : Color::transparent();
+                if (fill.a > 0)
+                    g.fillRound(row, metrics::R_SM, fill);
+                if (sel)
+                    g.strokeRound(row, metrics::R_SM, t.accent_line, 1.0f);
+                Rect tile(row.x + 8.0f, row.cy() - 13.0f, 26.0f, 26.0f);
+                g.fillRound(tile, metrics::R_XS, sel ? t.panel : t.raised);
+                g.strokeRound(tile, metrics::R_XS, t.hairline, 1.0f);
+                drawIcon(g, Icon::Key, Rect(tile.cx() - 7.0f, tile.cy() - 7.0f, 14.0f, 14.0f),
+                         sel ? t.accent_text : t.muted);
+                float right = row.r() - 8.0f;
+                if (c.already_imported) {
+                    float bw = widgets::badgeWidth(g, "Imported");
+                    widgets::drawBadge(g, right - bw, row.cy() - 10.0f, "Imported", BadgeTone::Neutral, t);
+                    right -= bw + 6.0f;
+                }
+                if (c.encrypted) {
+                    drawIcon(g, Icon::Lock, Rect(right - 13.0f, row.cy() - 6.5f, 13.0f, 13.0f), t.muted);
+                    right -= 13.0f + 6.0f;
+                }
+                float tx = tile.r() + 8.0f;
+                float tw = std::max(0.0f, right - tx);
+                g.drawText(Rect(tx, row.y + 6.0f, tw, ts::SMALL_MEDIUM.lh), c.name, ts::SMALL_MEDIUM, t.text,
+                           HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+                std::string meta = c.key_type + "  \xC2\xB7  " + c.fingerprint_sha256;
+                g.drawText(Rect(tx, row.y + 6.0f + ts::SMALL_MEDIUM.lh + 2.0f, tw, ts::MONO_MICRO.lh), meta,
+                           ts::MONO_MICRO, t.muted, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
+                ui.hit(rid, row);
+                cy += kCandidateRowH;
+            }
+            int totalCand = (int)kc.importCandidates.size();
+            if (totalCand > m.shownCandidates) {
+                cy += 6.0f;
+                std::string more = "+" + std::to_string(totalCand - m.shownCandidates) + " more keys in ~/.ssh";
+                g.drawText(Rect(ix, cy, iw, ts::SMALL.lh), more, ts::SMALL, t.muted, HAlign::Left, VAlign::Middle);
+                cy += ts::SMALL.lh;
+            }
+        }
+
+        cy += 12.0f;
+        drawNameField();
+        drawPassField();
     }
-    // Help paragraph
-    g.drawText(Rect(ix, cy, iw, m.helpH + 1.0f), m.help, ts::SMALL, t.muted, HAlign::Left, VAlign::Top,
-               (unsigned)TextFlags::Wrap);
-    cy += m.helpH + 11.0f;
+
     // Actions (right aligned)
     {
         const char* label = m.generating ? "Generate key" : "Import key";
@@ -156,9 +370,118 @@ void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, 
     }
 }
 
+// Drops the in-progress form (generate or import) while keeping the selected key.
+void resetKeyForm(KeychainState& kc) {
+    kc.form = KeyForm::None;
+    kc.name.clear();
+    kc.passphrase.clear();
+    kc.keyText.clear();
+    kc.importPath.clear();
+    kc.importCandidates.clear();
+    kc.importKeyType.clear();
+    kc.importFingerprint.clear();
+    kc.importPublicKey.clear();
+    kc.importEncrypted = false;
+    kc.nameError.clear();
+    kc.actionError.clear();
+}
+
+void clearImportPreview(KeychainState& kc) {
+    kc.importKeyType.clear();
+    kc.importFingerprint.clear();
+    kc.importPublicKey.clear();
+    kc.importEncrypted = false;
+}
+
+// Fills the import form from a scanned candidate. The candidate carries type/fingerprint; the file
+// is read once more for the public-key preview (a missing file leaves the candidate data intact
+// and is reported when the user tries to import).
+bool applyImportCandidate(App& app, int idx) {
+    KeychainState& kc = app.keychain;
+    if (idx < 0 || (size_t)idx >= kc.importCandidates.size())
+        return false;
+    const KeyImportCandidate c = kc.importCandidates[(size_t)idx];
+    kc.importPath = c.path;
+    kc.name = c.name;
+    kc.importKeyType = c.key_type;
+    kc.importFingerprint = c.fingerprint_sha256;
+    kc.importPublicKey.clear();
+    kc.importEncrypted = c.encrypted;
+    kc.actionError.clear();
+    kc.nameError.clear();
+    cppterm::ImportedKeyInfo info;
+    std::string err;
+    if (cppterm::readOpenSshPrivateKey(c.path, info, err)) {
+        kc.importKeyType = info.key_type;
+        kc.importFingerprint = info.fingerprint_sha256;
+        kc.importPublicKey = info.public_key;
+        kc.importEncrypted = info.encrypted;
+    }
+    return true;
+}
+
+void importKeySubmit(App& app, KeychainState& kc) {
+    if (kc.importPath.empty()) {
+        kc.actionError = "Choose a private key file, or scan your .ssh folder.";
+        return;
+    }
+    cppterm::ImportedKeyInfo info;
+    std::string err;
+    if (!cppterm::readOpenSshPrivateKey(kc.importPath, info, err)) {
+        kc.actionError = err.empty() ? "Could not read that private key file." : err;
+        return;
+    }
+    if (info.encrypted && kc.passphrase.empty()) {
+        kc.actionError = "Enter the passphrase for this encrypted key.";
+        return;
+    }
+    std::string name = trim(kc.name);
+    if (name.empty())
+        name = fileStem(kc.importPath);
+    if (name.empty()) {
+        kc.nameError = "Give this key a name.";
+        return;
+    }
+    for (const auto& k : app.data.keys) {
+        if (equalsIgnoreCase(k.name, name)) {
+            kc.nameError = "A key with this name already exists.";
+            return;
+        }
+    }
+    for (const auto& k : app.data.keys) {
+        if (k.fingerprint_sha256 == info.fingerprint_sha256) {
+            kc.actionError = "This key is already in your keychain.";
+            return;
+        }
+    }
+    kc.nameError.clear();
+    kc.actionError.clear();
+    int64_t stamp = nowMillis();
+    SshKey key;
+    key.id = newUuid();
+    key.name = name;
+    key.key_type = info.key_type;
+    key.fingerprint_sha256 = info.fingerprint_sha256;
+    key.public_key = info.public_key;
+    key.has_passphrase = info.encrypted;
+    key.created_at = stamp;
+    key.updated_at = stamp;
+    app.data.keys.push_back(key);
+
+    kc.selected = key.id;
+    kc.confirmRemove = false;
+    resetKeyForm(kc);
+    app.addToast(ToastKind::Success, "Key imported");
+}
+
 void keychainSubmitForm(App& app) {
     KeychainState& kc = app.keychain;
-    bool generating = kc.form == KeyForm::Generate;
+    if (kc.form == KeyForm::Import) {
+        importKeySubmit(app, kc);
+        return;
+    }
+    if (kc.form != KeyForm::Generate)
+        return;
     std::string name = trim(kc.name);
     if (name.empty()) {
         kc.nameError = "Give this key a name.";
@@ -174,45 +497,22 @@ void keychainSubmitForm(App& app) {
     kc.actionError.clear();
 
     int64_t stamp = nowMillis();
-    std::string fp =
-        synthFingerprint(std::string(generating ? "gen|" : "import|") + name + "|" + std::to_string(stamp));
-    std::string keyType, pub;
-    if (generating) {
-        keyType = "ssh-ed25519";
-        pub = synthPublicKey("ssh-ed25519", fp, name + "@cppterm");
-    } else if (kc.importType == 1) {
-        keyType = "ssh-rsa";
-        std::string blob = synthFingerprint(fp);
-        if (blob.rfind("SHA256:", 0) == 0)
-            blob = blob.substr(7);
-        if (blob.size() > 40)
-            blob.resize(40);
-        pub = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" + blob + " " + name + "@imported";
-    } else {
-        keyType = "ssh-ed25519";
-        pub = synthPublicKey("ssh-ed25519", fp, name + "@imported");
-    }
-
+    std::string fp = synthFingerprint("gen|" + name + "|" + std::to_string(stamp));
     SshKey key;
     key.id = newUuid();
     key.name = name;
-    key.key_type = keyType;
+    key.key_type = "ssh-ed25519";
     key.fingerprint_sha256 = fp;
-    key.public_key = pub;
+    key.public_key = synthPublicKey("ssh-ed25519", fp, name + "@cppterm");
     key.has_passphrase = !kc.passphrase.empty();
     key.created_at = stamp;
     key.updated_at = stamp;
     app.data.keys.push_back(key);
 
     kc.selected = key.id;
-    kc.form = KeyForm::None;
-    kc.passphrase.clear();
-    kc.keyText.clear();
-    kc.importType = 0;
-    kc.nameError.clear();
-    kc.actionError.clear();
     kc.confirmRemove = false;
-    app.addToast(ToastKind::Success, generating ? "Key generated" : "Key imported");
+    resetKeyForm(kc);
+    app.addToast(ToastKind::Success, "Key generated");
 }
 
 void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
@@ -326,7 +626,7 @@ void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
         float formW = std::min(cw, 440.0f);
         KeyFormLayout fm;
         if (hasForm)
-            fm = layoutKeyForm(g, app, formW);
+            fm = layoutKeyForm(g, ui, app, formW);
         float actionErrH = kc.actionError.empty() ? 0.0f : widgets::noteHeight(g, formW, "", kc.actionError, t);
         std::string sub = "Generate an Ed25519 key or import one to get started.";
         float subW = std::min(cw, 380.0f);
@@ -338,6 +638,7 @@ void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
         if (!kc.actionError.empty())
             stackH += errGap + actionErrH;
         float contentH = std::max(rightVp.h, stackH + 32.0f);
+        size_t rightHitsStart = ui.hits.size();
         float off = ui.scrollBegin("keychain-empty", rightVp, contentH);
         float y = rightVp.y + off + (contentH - stackH) * 0.5f;
         float midX = rightVp.x + rightVp.w * 0.5f;
@@ -359,13 +660,14 @@ void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
             widgets::note(ui, midX - formW * 0.5f, y, formW, NoteTone::Danger, Icon::Warning, "", kc.actionError, t);
         }
         ui.scrollEnd();
+        clipScrollHits(ui, rightHitsStart, rightVp);
     } else {
         const SshKey& key = app.data.keys[(size_t)kidx];
         const float gap = 14.0f;
         bool hasForm = kc.form != KeyForm::None;
         KeyFormLayout fm;
         if (hasForm)
-            fm = layoutKeyForm(g, app, cw);
+            fm = layoutKeyForm(g, ui, app, cw);
         float actionErrH = kc.actionError.empty() ? 0.0f : widgets::noteHeight(g, cw, "", kc.actionError, t);
 
         // Fingerprint block.
@@ -394,6 +696,7 @@ void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
             contentH += gap + actionErrH;
         contentH += gap + fpH + gap + pubH + gap + infoH + gap + removeH + 16.0f;
 
+        size_t rightHitsStart = ui.hits.size();
         float off = ui.scrollBegin("keychain-detail", rightVp, contentH);
         float x = rightVp.x + 20.0f;
         float y = rightVp.y - off + 16.0f;
@@ -479,11 +782,13 @@ void paintKeychainImpl(App& app, Ui& ui, const Palette& t, float w, float h) {
             float rw = widgets::btnWidth(ui, "Remove key", true, true);
             widgets::btn(ui, "keychain:remove-ask", Rect(x, y, rw, 28.0f), "Remove key", BtnKind::SoftDanger, t, true,
                          true, Icon::Trash, 14.0f);
-            std::string used = "Used by " + std::to_string(usedBy.size()) + " host(s)";
+            std::string used =
+                "Used by " + std::to_string(usedBy.size()) + (usedBy.size() == 1 ? " host user" : " host users");
             g.drawText(Rect(x + rw + 8.0f, y, std::max(0.0f, cw - rw - 8.0f), 28.0f), used, ts::SMALL, t.muted,
                        HAlign::Right, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
         }
         ui.scrollEnd();
+        clipScrollHits(ui, rightHitsStart, rightVp);
     }
 
     // Re-stroke the dialog outline over the column fills.
@@ -674,32 +979,77 @@ bool cmdKeychain(App& app, const std::string& id) {
         return true;
 
     if (id == "key-form:generate" || id == "key-form:import") {
+        resetKeyForm(kc);
         kc.form = id == "key-form:generate" ? KeyForm::Generate : KeyForm::Import;
-        kc.name.clear();
-        kc.passphrase.clear();
-        kc.keyText.clear();
-        kc.importType = 0;
-        kc.nameError.clear();
-        kc.actionError.clear();
         kc.confirmRemove = false;
         return true;
     }
-    if (id.rfind("key-import-type:", 0) == 0) {
-        int idx = 0;
-        try {
-            idx = std::stoi(id.substr(std::string("key-import-type:").size()));
-        } catch (...) {
-            idx = 0;
+    if (id == "key-form:pick-file") {
+        std::string path;
+        if (app.nativeDialogs)
+            path = platform::chooseOpenFile("Choose private key", {{"All files", "*.*"}});
+        else if (!kc.importPath.empty())
+            path = kc.importPath;  // headless seam: point importPath at the key file and press the button
+        if (path.empty())
+            return true;
+        kc.importPath = path;
+        cppterm::ImportedKeyInfo info;
+        std::string err;
+        if (cppterm::readOpenSshPrivateKey(path, info, err)) {
+            kc.importKeyType = info.key_type;
+            kc.importFingerprint = info.fingerprint_sha256;
+            kc.importPublicKey = info.public_key;
+            kc.importEncrypted = info.encrypted;
+            kc.name = fileStem(path);
+            kc.nameError.clear();
+            kc.actionError.clear();
+        } else {
+            clearImportPreview(kc);
+            kc.actionError = err.empty() ? "Could not read that private key file." : err;
         }
-        kc.importType = std::clamp(idx, 0, 1);
+        return true;
+    }
+    if (id == "key-form:scan-ssh") {
+        std::string dir = platform::homeDir();
+        std::string sep = platform::pathSeparator();
+        if (!dir.empty() && dir.back() != '\\' && dir.back() != '/')
+            dir += sep;
+        dir += ".ssh";
+        std::vector<std::string> existing;
+        existing.reserve(app.data.keys.size());
+        for (const auto& k : app.data.keys)
+            existing.push_back(k.fingerprint_sha256);
+        std::vector<cppterm::KeyFileCandidate> found = cppterm::scanSshDirectory(dir, existing);
+        kc.importCandidates.clear();
+        for (const auto& c : found) {
+            KeyImportCandidate cand;
+            cand.path = c.path;
+            cand.name = c.name;
+            cand.key_type = c.key_type;
+            cand.fingerprint_sha256 = c.fingerprint_sha256;
+            cand.encrypted = c.encrypted;
+            cand.already_imported = c.already_imported;
+            kc.importCandidates.push_back(std::move(cand));
+        }
+        kc.importPath.clear();
+        clearImportPreview(kc);
+        kc.nameError.clear();
+        kc.actionError.clear();
+        if (found.empty()) {
+            kc.actionError = "No OpenSSH private keys found in ~/.ssh.";
+        } else if (found.size() == 1) {
+            applyImportCandidate(app, 0);
+        }
+        return true;
+    }
+    if (id.rfind("key-import-pick:", 0) == 0) {
+        auto idx = parseIndex(id.substr(std::string("key-import-pick:").size()));
+        if (idx)
+            applyImportCandidate(app, *idx);
         return true;
     }
     if (id == "key-form:cancel") {
-        kc.form = KeyForm::None;
-        kc.nameError.clear();
-        kc.actionError.clear();
-        kc.passphrase.clear();
-        kc.keyText.clear();
+        resetKeyForm(kc);
         return true;
     }
     if (id == "keychain:submit-form" || id == "submit:keychain:name" || id == "submit:keychain:passphrase") {
@@ -710,10 +1060,8 @@ bool cmdKeychain(App& app, const std::string& id) {
     if (id.rfind("key-select:", 0) == 0) {
         std::string keyId = id.substr(std::string("key-select:").size());
         if (app.keyIndex(keyId) >= 0) {
+            resetKeyForm(kc);
             kc.selected = keyId;
-            kc.form = KeyForm::None;
-            kc.nameError.clear();
-            kc.actionError.clear();
             kc.confirmRemove = false;
         }
         return true;
@@ -778,9 +1126,7 @@ bool cmdKeychain(App& app, const std::string& id) {
         }
         app.data.keys.erase(app.data.keys.begin() + i);
         kc.confirmRemove = false;
-        kc.form = KeyForm::None;
-        kc.nameError.clear();
-        kc.actionError.clear();
+        resetKeyForm(kc);
         if (app.data.keys.empty())
             kc.selected.reset();
         else

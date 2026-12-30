@@ -1000,15 +1000,22 @@ bool ieApplyDemoImport(App& app) {
         h.label = label;
         h.hostname = hostname;
         h.port = 22;
-        h.username = user;
-        h.auth_method = auth;
-        h.key_id = key;
         h.group_id = group;
         h.tags = std::move(tags);
         h.favorite = false;
         h.notes = notes;
         h.created_at = stamp;
         h.updated_at = stamp;
+        HostIdentity ident;
+        ident.id = newUuid();
+        ident.host_id = h.id;
+        ident.username = user;
+        ident.auth_method = auth;
+        ident.key_id = key;
+        ident.is_default = true;
+        ident.created_at = stamp;
+        ident.updated_at = stamp;
+        h.identities.push_back(std::move(ident));
         d.hosts.push_back(std::move(h));
     };
 

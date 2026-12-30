@@ -52,20 +52,40 @@ DemoData DemoData::seed() {
         h.label = label;
         h.hostname = hostname;
         h.port = port;
-        h.username = user;
-        h.auth_method = auth;
-        h.key_id = keyId;
         h.group_id = groupId;
         h.tags = std::move(tags);
         h.favorite = fav;
         h.notes = notes;
         h.created_at = t;
         h.updated_at = t;
+        HostIdentity ident;
+        ident.id = "hi-" + id;
+        ident.host_id = id;
+        ident.username = user;
+        ident.auth_method = auth;
+        ident.key_id = auth == "key" ? keyId : std::nullopt;
+        ident.is_default = true;
+        ident.created_at = t;
+        ident.updated_at = t;
+        h.identities.push_back(std::move(ident));
         d.hosts.push_back(std::move(h));
     };
     host("h-prod-web-01", "prod-web-01", "10.24.8.11", 22, "deploy", "key", "k-prod", "g-prod",
          {"web", "nginx", "eu-west"}, true,
          "Primary edge node behind the EU load balancer. nginx + api-blue/api-green containers.", T_NOV_18);
+    // Multi-user demo: prod-web-01 also has a root key login (deploy stays the default identity).
+    {
+        HostIdentity root;
+        root.id = "hi-h-prod-web-01-root";
+        root.host_id = "h-prod-web-01";
+        root.username = "root";
+        root.auth_method = "key";
+        root.key_id = std::string("k-ops");
+        root.is_default = false;
+        root.created_at = T_DEC_08;
+        root.updated_at = T_DEC_08;
+        d.hosts.back().identities.push_back(std::move(root));
+    }
     host("h-prod-web-02", "prod-web-02", "10.24.8.12", 22, "deploy", "key", "k-prod", "g-prod",
          {"web", "nginx", "eu-west"}, true, "Secondary edge node. Drains traffic during deploys from prod-web-01.",
          T_DEC_02);
