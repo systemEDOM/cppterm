@@ -732,7 +732,7 @@ void paintHostEditor(App& app, Ui& ui, const Palette& t, float w, float h) {
             }
 
             // Method segmented control
-            widgets::segmented(ui, "host-editor-auth", x, y, bodyW, {"Password", "SSH key", "Agent"}, authIdx, t);
+            widgets::segmented(ui, "host-editor:auth", x, y, bodyW, {"Password", "SSH key", "Agent"}, authIdx, t);
             y += 30.0f + 12.0f;
 
             // Method details
@@ -1007,8 +1007,8 @@ bool cmdHostEditor(App& app, const std::string& id) {
         return true;
     }
 
-    if (starts("host-editor-auth:")) {
-        auto idx = parseIndex(id.substr(std::string("host-editor-auth:").size()));
+    if (starts("host-editor:auth:")) {
+        auto idx = parseIndex(id.substr(std::string("host-editor:auth:").size()));
         if (idx && *idx >= 0 && *idx <= 2) {
             HostIdentityDraft& cur = selectedDraft(f);
             cur.auth = authMethodForIndex(*idx);

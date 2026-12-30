@@ -1077,6 +1077,29 @@ int main(int argc, char** argv) {
                 check(hasHit(ui, "host-editor:identity:0") && hasHit(ui, "host-editor:identity:1") &&
                           hasHit(ui, "host-editor:identity-add") && hasHit(ui, "host-editor:save"),
                       "multi-user editor exposes identity chips, Add user and Save hits");
+                // Authentication method tabs switch the selected identity draft.
+                QPoint pwTab = centerOf(ui, "host-editor:auth:0");
+                QPoint keyTab = centerOf(ui, "host-editor:auth:1");
+                QPoint agentTab = centerOf(ui, "host-editor:auth:2");
+                check(pwTab != QPoint(-1, -1) && keyTab != QPoint(-1, -1) && agentTab != QPoint(-1, -1),
+                      "host editor exposes Password, SSH key and Agent authentication tabs");
+                QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, keyTab);
+                QTest::qWait(20);
+                canvas->repaint();
+                check(st.hostForm.identities[0].auth == "key" && hasHit(ui, "host-editor:key:0"),
+                      "clicking SSH key switches authentication to key and shows the key list");
+                agentTab = centerOf(ui, "host-editor:auth:2");
+                QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, agentTab);
+                QTest::qWait(20);
+                canvas->repaint();
+                check(st.hostForm.identities[0].auth == "agent",
+                      "clicking Agent switches authentication to agent");
+                pwTab = centerOf(ui, "host-editor:auth:0");
+                QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, pwTab);
+                QTest::qWait(20);
+                canvas->repaint();
+                check(st.hostForm.identities[0].auth == "password" && hasHit(ui, "host-editor:password"),
+                      "clicking Password switches authentication back to password");
                 QPoint addUser = centerOf(ui, "host-editor:identity-add");
                 QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, addUser);
                 QTest::qWait(20);
