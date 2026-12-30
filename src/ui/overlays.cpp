@@ -37,6 +37,9 @@ void paintOverlays(App& app, Ui& ui, const Palette& t, float w, float h) {
         case Overlay::SplitMenu:
             paintSplitMenu(app, ui, t, w, h, 0, 0);
             break;
+        case Overlay::TabMenu:
+            paintTabMenu(app, ui, t, w, h);
+            break;
         case Overlay::None:
             break;
     }

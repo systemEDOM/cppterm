@@ -54,7 +54,7 @@ cmake --build build-macos -j"$(sysctl -n hw.ncpu)"
 ## Reglas de release
 
 - No crear ni pushear tags `v*` ni publicar releases sin pedido explícito del usuario.
-- El tag debe coincidir con `project(cppterm VERSION X.Y.Z ...)` de `CMakeLists.txt` (actualmente `0.2.3`) y apuntar a un commit en `main`.
+- El tag debe coincidir con `project(cppterm VERSION X.Y.Z ...)` de `CMakeLists.txt` (actualmente `0.2.7`) y apuntar a un commit en `main`.
 - No tocar la lógica de firma/publicación de `release.yml` (`UPDATE_SIGNING_KEY`, `scripts/sign-release.mjs`, job `publish`) sin aprobación explícita.
 
 ## Reglas git

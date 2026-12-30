@@ -329,7 +329,7 @@ struct Gfx::Impl {
     std::vector<char> layerStack;
     QString family[7];
     bool familyLoaded[7] = {};
-    std::map<std::pair<int, int>, FontEntry> fontCache;
+    std::unordered_map<uint64_t, FontEntry> fontCache;
     std::unordered_map<std::string, QPainterPath> svgCache;
     std::unordered_map<std::string, float> widthCache;
     std::unordered_map<std::string, std::vector<Line>> layoutCache;
@@ -344,7 +344,7 @@ struct Gfx::Impl {
 
     const FontEntry& fontFor(const TextStyle& st) {
         int pxKey = (int)std::lround(st.px * 100.0f);
-        auto key = std::make_pair((int)st.face, pxKey);
+        uint64_t key = (uint64_t)(uint32_t)(int)st.face << 32 | (uint32_t)pxKey;
         auto it = fontCache.find(key);
         if (it != fontCache.end())
             return it->second;
@@ -370,16 +370,17 @@ struct Gfx::Impl {
         key.append(static_cast<const char*>(data), n);
     }
     static std::string styleKey(const TextStyle& st, const QString& text, float maxW = -1.0f) {
-        std::string key;
-        key.reserve(text.size() * 3 + 24);
-        uint8_t face = (uint8_t)st.face;
+        // Pack the style metadata into one 8-byte prefix and hash the UTF-16 code units directly
+        // (avoids a UTF-8 conversion plus temporary QByteArray allocation on every text lookup).
+        uint64_t meta = (uint64_t)(uint32_t)(int)st.face;
         int pxKey = (int)std::lround(st.px * 100.0f);
         int mwKey = (int)std::lround(maxW * 10.0f);
-        appendKey(key, &face, sizeof(face));
-        appendKey(key, &pxKey, sizeof(pxKey));
-        appendKey(key, &mwKey, sizeof(mwKey));
-        QByteArray u8 = text.toUtf8();
-        appendKey(key, u8.constData(), (size_t)u8.size());
+        meta |= (uint64_t)(uint32_t)pxKey << 8;
+        meta |= (uint64_t)(uint32_t)mwKey << 32;
+        std::string key;
+        key.reserve(sizeof(meta) + (size_t)text.size() * sizeof(QChar));
+        appendKey(key, &meta, sizeof(meta));
+        appendKey(key, text.utf16(), (size_t)text.size() * sizeof(QChar));
         return key;
     }
 
@@ -649,11 +650,9 @@ void Gfx::fillRound(Rect r, float radius, Color c) {
     if (!d->p || r.w <= 0 || r.h <= 0 || c.a == 0)
         return;
     float rad = std::min(radius, std::min(r.w, r.h) * 0.5f);
-    d->p->save();
     d->p->setPen(Qt::NoPen);
     d->p->setBrush(qc(c));
     d->p->drawRoundedRect(QRectF(r.x, r.y, r.w, r.h), rad, rad);
-    d->p->restore();
 }
 
 void Gfx::strokeRound(Rect r, float radius, Color c, float width) {
@@ -667,32 +666,26 @@ void Gfx::strokeRound(Rect r, float radius, Color c, float width) {
     QPen pen(qc(c), width);
     pen.setCapStyle(Qt::RoundCap);
     pen.setJoinStyle(Qt::RoundJoin);
-    d->p->save();
     d->p->setPen(pen);
     d->p->setBrush(Qt::NoBrush);
     d->p->drawRoundedRect(QRectF(rr.x, rr.y, rr.w, rr.h), rad, rad);
-    d->p->restore();
 }
 
 void Gfx::fillCircle(float cx, float cy, float radius, Color c) {
     if (!d->p || radius <= 0 || c.a == 0)
         return;
-    d->p->save();
     d->p->setPen(Qt::NoPen);
     d->p->setBrush(qc(c));
     d->p->drawEllipse(QPointF(cx, cy), radius, radius);
-    d->p->restore();
 }
 
 void Gfx::strokeCircle(float cx, float cy, float radius, Color c, float width) {
     if (!d->p || radius <= 0 || c.a == 0)
         return;
-    d->p->save();
     d->p->setBrush(Qt::NoBrush);
     QPen pen(qc(c), width);
     d->p->setPen(pen);
     d->p->drawEllipse(QPointF(cx, cy), radius, radius);
-    d->p->restore();
 }
 
 void Gfx::line(float x1, float y1, float x2, float y2, Color c, float width) {
@@ -700,10 +693,8 @@ void Gfx::line(float x1, float y1, float x2, float y2, Color c, float width) {
         return;
     QPen pen(qc(c), width);
     pen.setCapStyle(Qt::RoundCap);
-    d->p->save();
     d->p->setPen(pen);
     d->p->drawLine(QPointF(x1, y1), QPointF(x2, y2));
-    d->p->restore();
 }
 
 void Gfx::fillPolygon(const std::vector<std::pair<float, float>>& pts, Color c) {
@@ -712,11 +703,9 @@ void Gfx::fillPolygon(const std::vector<std::pair<float, float>>& pts, Color c) 
     QPolygonF poly;
     for (auto& pt : pts)
         poly << QPointF(pt.first, pt.second);
-    d->p->save();
     d->p->setPen(Qt::NoPen);
     d->p->setBrush(qc(c));
     d->p->drawPolygon(poly);
-    d->p->restore();
 }
 
 void Gfx::strokePolyline(const std::vector<std::pair<float, float>>& pts, Color c, float width, bool closed) {
@@ -728,13 +717,11 @@ void Gfx::strokePolyline(const std::vector<std::pair<float, float>>& pts, Color 
     QPen pen(qc(c), width);
     pen.setCapStyle(Qt::RoundCap);
     pen.setJoinStyle(Qt::RoundJoin);
-    d->p->save();
     d->p->setPen(pen);
     d->p->setBrush(Qt::NoBrush);
     d->p->drawPolyline(poly);
     if (closed)
         d->p->drawLine(poly.back(), poly.front());
-    d->p->restore();
 }
 
 void Gfx::shadow(Rect r, float radius, float dy, Color c) {
@@ -785,9 +772,53 @@ TextMetrics Gfx::drawText(Rect r, const std::string& utf8, const TextStyle& styl
     bool ellipsis = (flags & (unsigned)TextFlags::Ellipsis) != 0;
     float maxW = r.w > 0 ? r.w : 1e9f;
     QString text = qs(utf8);
-    const auto& lines = d->layoutFor(text, style, maxW, wrap);
     const auto& fe = d->fontFor(style);
     const QFontMetricsF& fm = fe.metrics;
+    if (!wrap && text.indexOf('\n') < 0) {
+        // Common single-line label path: measure from the shared width cache and avoid the
+        // wrapped layout cache entry (and its line vector) entirely.
+        float lw = d->cachedWidth(text, style);
+        const QString* shown = &text;
+        QString elided;
+        if (ellipsis && lw > maxW + 0.25f) {
+            auto e = d->elided(text, style, maxW);
+            elided = e.first;
+            lw = e.second;
+            shown = &elided;
+        }
+        TextMetrics single;
+        single.lines = 1;
+        single.height = style.lh;
+        single.width = r.w > 0 ? std::min(lw, std::max(r.w, 0.0f)) : lw;
+        float startY = r.y;
+        if (valign == VAlign::Middle)
+            startY = r.y + (r.h - single.height) * 0.5f;
+        else if (valign == VAlign::Bottom)
+            startY = r.b() - single.height;
+        float lx;
+        if (r.w <= 0) {
+            if (halign == HAlign::Center)
+                lx = r.x - lw * 0.5f;
+            else if (halign == HAlign::Right)
+                lx = r.x - lw;
+            else
+                lx = r.x;
+        } else {
+            if (halign == HAlign::Center)
+                lx = r.x + (r.w - lw) * 0.5f;
+            else if (halign == HAlign::Right)
+                lx = r.x + r.w - lw;
+            else
+                lx = r.x;
+        }
+        const float asc = (float)fm.ascent(), desc = (float)fm.descent();
+        float baseline = startY + (style.lh - (asc + desc)) * 0.5f + asc + 0.5f;
+        d->p->setFont(fe.font);
+        d->p->setPen(qc(color));
+        d->p->drawText(QPointF(lx, baseline), *shown);
+        return single;
+    }
+    const auto& lines = d->layoutFor(text, style, maxW, wrap);
     tm.lines = (int)lines.size();
     tm.height = tm.lines * style.lh;
     float totalH = tm.height;
@@ -797,7 +828,9 @@ TextMetrics Gfx::drawText(Rect r, const std::string& utf8, const TextStyle& styl
     else if (valign == VAlign::Bottom)
         startY = r.b() - totalH;
 
-    bool clip = (r.w > 0) && (wrap || ellipsis);
+    // Single-line elided text already fits the rect width; only wrapped or multi-line text can
+    // spill outside the clip box, so skip save/restore for the common label case.
+    bool clip = (r.w > 0) && (wrap || (ellipsis && lines.size() > 1));
     if (clip) {
         d->p->save();
         d->p->setClipRect(QRectF(r.x, r.y, r.w, r.h), Qt::IntersectClip);
@@ -844,8 +877,24 @@ TextMetrics Gfx::drawText(Rect r, const std::string& utf8, const TextStyle& styl
 }
 
 float Gfx::drawTextAt(float x, float y, const std::string& utf8, const TextStyle& style, Color color) {
-    auto tm = drawText(Rect(x, y, 0, style.lh), utf8, style, color, HAlign::Left, VAlign::Top);
-    return tm.width;
+    if (!d->p || utf8.empty())
+        return 0.0f;
+    // Hot path for terminal cells and free-positioned labels: skip the wrapping/ellipsis layout
+    // cache and draw the cached-width single line directly at its baseline.
+    QString text = qs(utf8);
+    if (text.indexOf('\n') >= 0) {
+        auto tm = drawText(Rect(x, y, 0, style.lh), utf8, style, color, HAlign::Left, VAlign::Top);
+        return tm.width;
+    }
+    const auto& fe = d->fontFor(style);
+    float w = d->cachedWidth(text, style);
+    d->p->setFont(fe.font);
+    d->p->setPen(qc(color));
+    const QFontMetricsF& fm = fe.metrics;
+    float asc = (float)fm.ascent(), desc = (float)fm.descent();
+    float baseline = y + (style.lh - (asc + desc)) * 0.5f + asc + 0.5f;
+    d->p->drawText(QPointF(x, baseline), text);
+    return w;
 }
 
 float Gfx::drawRuns(float x, float y, const std::vector<Run>& runs) {
@@ -865,7 +914,6 @@ void Gfx::drawSvgPath(const std::string& svgPath, float viewBox, Rect target, Co
     float sx = target.w / viewBox, sy = target.h / viewBox;
     QTransform t(sx, 0, 0, sy, target.x, target.y);
     QPainterPath mapped = t.map(path);
-    d->p->save();
     if (fill.a > 0) {
         d->p->setPen(Qt::NoPen);
         d->p->setBrush(qc(fill));
@@ -879,7 +927,6 @@ void Gfx::drawSvgPath(const std::string& svgPath, float viewBox, Rect target, Co
         d->p->setBrush(Qt::NoBrush);
         d->p->drawPath(mapped);
     }
-    d->p->restore();
 }
 
 bool Gfx::drawPng(const std::string& path, Rect target) {

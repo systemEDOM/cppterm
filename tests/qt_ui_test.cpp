@@ -1,6 +1,7 @@
 // In-process GUI smoke test for the Qt front-end: real QWidget/QOpenGLWidget window, real Qt input
 // events, hover repaint, clipboard, IME commit, overlay + toast animations and frame output.
 #include "platform/qt/app_qt.h"
+#include "persistence/vault_crypto.h"
 #include <QApplication>
 #include <QTest>
 #include <QClipboard>
@@ -62,7 +63,7 @@ static void check(bool cond, const char* what) {
 }
 
 static QPoint centerOf(Ui& ui, const std::string& id) {
-    for (auto it = ui.hits.rbegin(); it != ui.hits.rend(); ++it) {
+    for (auto it = ui.prevHits.rbegin(); it != ui.prevHits.rend(); ++it) {
         if (it->id == id)
             return QPoint((int)std::lround(it->rect.x + it->rect.w * 0.5f),
                           (int)std::lround(it->rect.y + it->rect.h * 0.5f));
@@ -75,7 +76,7 @@ static bool hasHit(Ui& ui, const std::string& id) {
 }
 
 static Rect rectOfHit(Ui& ui, const std::string& id) {
-    for (auto it = ui.hits.rbegin(); it != ui.hits.rend(); ++it) {
+    for (auto it = ui.prevHits.rbegin(); it != ui.prevHits.rend(); ++it) {
         if (it->id == id)
             return it->rect;
     }
@@ -294,7 +295,7 @@ int main(int argc, char** argv) {
         QImage endOverlay = shot();
         // Palette panel area (from its own hit rect).
         Rect pr(0, 0, 0, 0);
-        for (auto& h : ui.hits)
+        for (auto& h : ui.prevHits)
             if (h.id == "palette:panel")
                 pr = h.rect;
         check(diffPixelsRegion(midOverlay, endOverlay, dx((int)pr.x), dy((int)pr.y), dw((int)pr.w), dh((int)pr.h)) >
@@ -1527,6 +1528,120 @@ int main(int argc, char** argv) {
             st.dispatch("overlay:close");
             canvas->repaint();
             check(st.overlay == Overlay::None, "empty keychain closes after the scroll regression test");
+        }
+
+        // ---- Tab right-click context menu ----
+        st.applyScene("workspace");
+        canvas->repaint();
+        check(st.tabs.size() >= 1, "workspace has a tab for the context menu test");
+        if (!st.tabs.empty()) {
+            int tabId = st.tabs.front().id;
+            QPoint tabPt = centerOf(ui, "tab:" + std::to_string(tabId));
+            check(tabPt != QPoint(-1, -1), "tab chip hit is present");
+            QTest::mouseClick(canvas.get(), Qt::RightButton, Qt::NoModifier, tabPt);
+            QTest::qWait(10);
+            canvas->repaint();
+            check(st.overlay == Overlay::TabMenu && hasHit(ui, "tab-menu:close") && hasHit(ui, "tab-menu:close-all"),
+                  "right-clicking a tab opens Close / Close all menu");
+            QPoint closeAllPt = centerOf(ui, "tab-menu:close-all");
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, closeAllPt);
+            QTest::qWait(10);
+            canvas->repaint();
+            check(st.overlay == Overlay::None && st.tabs.empty(), "Close all closes every tab");
+        }
+        st.applyScene("workspace");
+        st.dispatch("host-row:" + st.data.hosts[1].id);
+        canvas->repaint();
+        size_t tabsBeforeClose = st.tabs.size();
+        check(tabsBeforeClose >= 2, "second host opens a second tab");
+        if (tabsBeforeClose >= 2) {
+            int tabId = st.tabs.back().id;
+            QPoint tabPt = centerOf(ui, "tab:" + std::to_string(tabId));
+            QTest::mouseClick(canvas.get(), Qt::RightButton, Qt::NoModifier, tabPt);
+            QTest::qWait(10);
+            canvas->repaint();
+            QPoint closePt = centerOf(ui, "tab-menu:close");
+            QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, closePt);
+            QTest::qWait(10);
+            canvas->repaint();
+            check(st.overlay == Overlay::None && st.tabs.size() == tabsBeforeClose - 1,
+                  "Close closes only the clicked tab");
+        }
+
+        // ---- Wheel over nested SSH-key radio list chains to the outer editor scroll ----
+        st.applyScene("workspace");
+        st.dispatch("host-edit:" + st.data.hosts.front().id);
+        ui.scrollOffsets.erase("host-editor-body");
+        ui.scrollOffsets.erase("host-editor-key-list");
+        canvas->repaint();
+        if (!hasHit(ui, "host-editor:key:0")) {
+            QPoint keyTab = centerOf(ui, "host-editor:auth:1");
+            if (keyTab != QPoint(-1, -1)) {
+                QTest::mouseClick(canvas.get(), Qt::LeftButton, Qt::NoModifier, keyTab);
+                QTest::qWait(10);
+                canvas->repaint();
+            }
+        }
+        for (int i = 0; i < 20 && !hasHit(ui, "host-editor:key:0"); ++i) {
+            ui.scrollOffsets["host-editor-body"] += 40.0f;
+            canvas->repaint();
+        }
+        QPoint keyRowPt = centerOf(ui, "host-editor:key:0");
+        check(keyRowPt != QPoint(-1, -1), "SSH key radio row is visible in host editor");
+        if (keyRowPt != QPoint(-1, -1)) {
+            float beforeOuter = ui.scrollOffsets["host-editor-body"];
+            for (int i = 0; i < 4; ++i) {
+                QWheelEvent w(QPointF(keyRowPt), canvas->mapToGlobal(keyRowPt), QPoint(), QPoint(0, -120),
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QApplication::sendEvent(canvas.get(), &w);
+                canvas->repaint();
+            }
+            check(ui.scrollOffsets["host-editor-body"] > beforeOuter,
+                  "wheel over the SSH key radio list still scrolls the host editor");
+        }
+        st.closeOverlay();
+        st.applyScene("workspace");
+        canvas->repaint();
+
+        // ---- Keychain ~/.ssh scan runs off the UI thread ----
+        {
+            std::error_code scanEc;
+            fs::path fakeHome = fs::temp_directory_path() / "cppterm_ui_sshscan_home";
+            fs::remove_all(fakeHome, scanEc);
+            fs::create_directories(fakeHome / ".ssh", scanEc);
+            SshKey scanKey;
+            std::string scanArmor;
+            check(cppterm::generateEd25519OpenSshKey("id_scan_test", "scan@test", scanKey, scanArmor),
+                  "test key generated for async scan");
+            {
+                std::ofstream f(fakeHome / ".ssh" / "id_scan_test", std::ios::binary | std::ios::trunc);
+                f.write(scanArmor.data(), (std::streamsize)scanArmor.size());
+            }
+            const QByteArray oldHome = qgetenv("HOME");
+            const QByteArray oldProfile = qgetenv("USERPROFILE");
+            const QByteArray fakePath = QByteArray::fromStdString(fakeHome.string());
+            qputenv("HOME", fakePath);
+            qputenv("USERPROFILE", fakePath);
+            st.applyScene("workspace");
+            st.dispatch("tool-keys");
+            st.dispatch("key-form:import");
+            canvas->repaint();
+            st.dispatch("key-form:scan-ssh");
+            check(st.keychain.scanning && st.keychain.importCandidates.empty(),
+                  "scan returns immediately and marks the scan active");
+            for (int i = 0; i < 400 && st.keychain.scanning; ++i) {
+                st.tick(cppterm::qt::monoNow());
+                QTest::qWait(2);
+            }
+            check(!st.keychain.scanning && st.keychain.importCandidates.size() == 1 &&
+                      st.keychain.importCandidates[0].name == "id_scan_test" &&
+                      st.keychain.importPath == st.keychain.importCandidates[0].path,
+                  "worker scan result fills the import form on the UI tick");
+            qputenv("HOME", oldHome);
+            qputenv("USERPROFILE", oldProfile);
+            fs::remove_all(fakeHome, scanEc);
+            st.dispatch("overlay:close");
+            canvas->repaint();
         }
     } else {
         // GPU-backed canvas: verify a real GL context renders the UI and reacts to input/animation.

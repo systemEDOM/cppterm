@@ -82,6 +82,8 @@ void App::initDemo() {
     fwd = ForwardState{};
     ie = ImportExportState{};
     palette = PaletteState{};
+    tabMenu = TabMenuState{};
+    keyImportScan.reset();
     sftp = SftpState::blank();
     updater = LiveUpdaterUi{};
     security = LiveSecurityUi{};
@@ -627,6 +629,23 @@ void App::closeTab(int tabId, bool force) {
         splitTab.reset();
 }
 
+void App::closeAllTabs() {
+    std::vector<int> ids;
+    ids.reserve(tabs.size());
+    for (auto& tb : tabs)
+        ids.push_back(tb.id);
+    for (int id : ids)
+        closeTab(id, true);
+    if (tabs.empty()) {
+        activeTab.reset();
+        splitTab.reset();
+        focusedTerminal.reset();
+        focusPane = 0;
+        filesDock = false;
+        view = MainView::Terminal;
+    }
+}
+
 void App::openHost(const std::string& hostId) {
     if (live) {
         liveDispatch("host-row:" + hostId);
@@ -746,6 +765,12 @@ void App::connectQuickDemo(const std::string& input) {
 void App::closeOverlay() {
     Overlay was = overlay;
     overlay = Overlay::None;
+    if (was == Overlay::TabMenu)
+        tabMenu = TabMenuState{};
+    if (was == Overlay::Keychain) {
+        keychain.scanning = false;
+        keyImportScan.reset();
+    }
     if (was == Overlay::Keychain && keychain.returnToEditor) {
         keychain.returnToEditor = false;
         overlay = Overlay::HostEditor;
@@ -828,6 +853,7 @@ void App::openHostEditor(std::optional<std::string> id, const std::string& ret) 
 
 void App::openKeychain(const std::string& ret) {
     keychain = KeychainState{};
+    keyImportScan.reset();
     overlay = Overlay::Keychain;
     overlayReturn = ret;
     if (!data.keys.empty())
@@ -887,6 +913,15 @@ void App::openSplitMenu(const std::string& ret) {
     overlayReturn = ret;
 }
 
+void App::openTabMenu(int tabId, float x, float y) {
+    if (!tabById(tabId))
+        return;
+    tabMenu.tabId = tabId;
+    tabMenu.x = x;
+    tabMenu.y = y;
+    overlay = Overlay::TabMenu;
+}
+
 void App::openHostKeyPrompt(const std::string& hostId) {
     Host* h = hostById(hostId);
     if (!h)
@@ -912,7 +947,7 @@ void App::addToast(ToastKind kind, const std::string& text) {
 
 bool App::tick(double nowSec) {
     now = nowSec;
-    bool changed = false;
+    bool changed = pollKeyImportScan();
     if (live) {
         if (backend && backend->tick(*this))
             changed = true;

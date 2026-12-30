@@ -29,6 +29,7 @@ struct ScrollAreaInfo {
     std::string id;
     Rect rect;
     float contentH = 0;
+    int parent = -1;  // index of the enclosing scroll area in the same frame (-1 = top-level)
 };
 
 class Ui {
@@ -37,6 +38,7 @@ public:
     const Palette* t = nullptr;
     std::vector<Hit> hits, prevHits;
     std::vector<ScrollAreaInfo> scrollAreas, prevScrollAreas;
+    std::vector<int> scrollStack;
     std::unordered_map<std::string, float> scrollOffsets;
     std::string hot, active, focus, focusReturn;
     float mx = -10000, my = -10000;

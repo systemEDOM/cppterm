@@ -53,6 +53,7 @@ void VtTerminal::clearGrid() {
     displayOffset_ = 0;
 }
 void VtTerminal::reset() {
+    snapshotDirty_ = true;
     grid_.clear();
     savedMainGrid_.clear();
     scrollback_.clear();
@@ -698,6 +699,7 @@ void VtTerminal::handleGroundByte(uint8_t b) {
 }
 
 void VtTerminal::feed(const char* data, size_t len) {
+    snapshotDirty_ = true;
     for (size_t i = 0; i < len; ++i) {
         uint8_t b = (uint8_t)data[i];
         switch (parser_.state) {
@@ -822,6 +824,7 @@ void VtTerminal::resize(int cols, int rows) {
     rows = std::clamp(rows, 1, 200);
     if (cols == cols_ && rows == rows_)
         return;
+    snapshotDirty_ = true;
     auto resizeOne = [&](std::vector<VtLine>& g) {
         std::vector<VtLine> ng(rows, VtLine{});
         ng.assign(rows, VtLine{});
@@ -849,7 +852,11 @@ void VtTerminal::scroll(int deltaLines) {
     if (altScreen_)
         return;
     int maxOff = (int)scrollback_.size();
-    displayOffset_ = std::clamp(displayOffset_ + deltaLines, 0, maxOff);
+    int next = std::clamp(displayOffset_ + deltaLines, 0, maxOff);
+    if (next != displayOffset_) {
+        displayOffset_ = next;
+        snapshotDirty_ = true;
+    }
 }
 
 const VtLine& VtTerminal::histLine(int idx) const {
@@ -858,7 +865,9 @@ const VtLine& VtTerminal::histLine(int idx) const {
     return grid_[std::clamp(idx - (int)scrollback_.size(), 0, rows_ - 1)];
 }
 
-VtSnapshot VtTerminal::snapshot() const {
+const VtSnapshot& VtTerminal::snapshotRef() const {
+    if (!snapshotDirty_)
+        return snapshotCache_;
     VtSnapshot s;
     s.cols = cols_;
     s.rows = rows_;
@@ -871,11 +880,45 @@ VtSnapshot VtTerminal::snapshot() const {
     s.scrollbackLen = (int)scrollback_.size();
     s.displayOffset = std::clamp(displayOffset_, 0, (int)scrollback_.size());
     int startHist = (int)scrollback_.size() - s.displayOffset;
+    s.lines.reserve((size_t)rows_);
     for (int r = 0; r < rows_; ++r) {
         const VtLine& line = histLine(startHist + r);
         std::vector<VtSpan> spans;
+        spans.reserve(4);
         VtSpan cur;
         bool have = false;
+        auto startSpan = [&](const VtStyle& style) {
+            cur = VtSpan{};
+            cur.style = style;
+            cur.text.reserve(32);
+            have = true;
+        };
+        auto appendGlyph = [&](const VtCell& cell) {
+            if (cell.len == 0) {
+                cur.text.push_back(' ');
+            } else if (cell.style.concealed) {
+                cur.text.push_back(' ');
+                if (cell.width == 2)
+                    cur.text.push_back(' ');
+            } else {
+                uint32_t cp = cell.ch;
+                if (cp < 0x80) {
+                    cur.text.push_back((char)cp);
+                } else if (cp < 0x800) {
+                    cur.text.push_back((char)(0xC0 | (cp >> 6)));
+                    cur.text.push_back((char)(0x80 | (cp & 0x3F)));
+                } else if (cp < 0x10000) {
+                    cur.text.push_back((char)(0xE0 | (cp >> 12)));
+                    cur.text.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                    cur.text.push_back((char)(0x80 | (cp & 0x3F)));
+                } else {
+                    cur.text.push_back((char)(0xF0 | (cp >> 18)));
+                    cur.text.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+                    cur.text.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                    cur.text.push_back((char)(0x80 | (cp & 0x3F)));
+                }
+            }
+        };
         int c = 0;
         while (c < cols_ && c < (int)line.cells.size()) {
             const VtCell& cell = line.cells[c];
@@ -883,47 +926,14 @@ VtSnapshot VtTerminal::snapshot() const {
                 ++c;
                 continue;
             }
-            if (cell.style.concealed) {
-                // handled below by replacing glyph with space
-            }
-            std::string txt;
-            if (cell.len == 0)
-                txt = " ";
-            else if (cell.style.concealed)
-                txt = cell.width == 2 ? "  " : " ";
-            else {
-                char buf[4];
-                uint32_t cp = cell.ch;
-                if (cp < 0x80) {
-                    buf[0] = (char)cp;
-                    txt.assign(buf, 1);
-                } else if (cp < 0x800) {
-                    buf[0] = (char)(0xC0 | (cp >> 6));
-                    buf[1] = (char)(0x80 | (cp & 0x3F));
-                    txt.assign(buf, 2);
-                } else if (cp < 0x10000) {
-                    buf[0] = (char)(0xE0 | (cp >> 12));
-                    buf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                    buf[2] = (char)(0x80 | (cp & 0x3F));
-                    txt.assign(buf, 3);
-                } else {
-                    buf[0] = (char)(0xF0 | (cp >> 18));
-                    buf[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
-                    buf[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                    buf[3] = (char)(0x80 | (cp & 0x3F));
-                    txt.assign(buf, 4);
-                }
-            }
-            if (!have) {
-                cur.style = cell.style;
-                cur.text = txt;
-                have = true;
-            } else if (cell.style == cur.style)
-                cur.text += txt;
-            else {
+            if (!have)
+                startSpan(cell.style);
+            else if (cell.style != cur.style) {
                 spans.push_back(std::move(cur));
-                cur = VtSpan{txt, cell.style};
+                startSpan(cell.style);
             }
+            appendGlyph(cell);
+            cur.cols += std::max(1, (int)cell.width);
             c += std::max(1, (int)cell.width);
         }
         if (have) {
@@ -939,7 +949,9 @@ VtSnapshot VtTerminal::snapshot() const {
                     spans.pop_back();
                     continue;
                 }
+                size_t trimmed = last.text.size() - (end + 1);
                 last.text.resize(end + 1);
+                last.cols = std::max(0, last.cols - (int)trimmed);
                 break;
             }
             s.lines.push_back(std::move(spans));
@@ -953,7 +965,13 @@ VtSnapshot VtTerminal::snapshot() const {
     } else {
         s.cursorVisible = false;
     }
-    return s;
+    snapshotCache_ = std::move(s);
+    snapshotDirty_ = false;
+    return snapshotCache_;
+}
+
+VtSnapshot VtTerminal::snapshot() const {
+    return snapshotRef();
 }
 
 std::string VtTerminal::visibleText() const {

@@ -329,6 +329,7 @@ void Ui::beginFrame(Gfx& gfx, const Palette& pal, float mouseX, float mouseY) {
     my = mouseY;
     hits.clear();
     scrollAreas.clear();
+    scrollStack.clear();
     bindingsTouched.clear();
     // Focus moved away from the field whose edit state we kept: drop the old caret state.
     if (!edit.id.empty() && edit.id != focus) {
@@ -352,8 +353,10 @@ void Ui::endFrame() {
     }
     bindingsTouched.clear();
     inputPointer = InputPointer{};
-    prevHits = hits;
-    prevScrollAreas = scrollAreas;
+    // Double-buffer by swap: the painted frame becomes prevHits (used for hover/input until the
+    // next paint) without copying every Hit id string and scroll area each frame.
+    prevHits.swap(hits);
+    prevScrollAreas.swap(scrollAreas);
 }
 
 void Ui::hit(const std::string& id, Rect r, bool focusable, UiCursor cursor) {
@@ -444,29 +447,43 @@ float Ui::scrollBegin(const std::string& id, Rect viewport, float contentH) {
     float maxOff = std::max(0.0f, contentH - viewport.h);
     float& off = scrollOffsets[id];
     off = std::clamp(off, 0.0f, maxOff);
-    scrollAreas.push_back(ScrollAreaInfo{id, viewport, contentH});
+    int parent = scrollStack.empty() ? -1 : scrollStack.back();
+    int index = (int)scrollAreas.size();
+    scrollAreas.push_back(ScrollAreaInfo{id, viewport, contentH, parent});
+    scrollStack.push_back(index);
     g->pushClip(viewport);
     return off;
 }
 
 void Ui::scrollEnd() {
     g->popClip();
+    if (!scrollStack.empty())
+        scrollStack.pop_back();
 }
 
 bool Ui::onWheel(float delta) {
-    for (auto it = prevScrollAreas.rbegin(); it != prevScrollAreas.rend(); ++it) {
-        if (it->rect.contains(mx, my)) {
-            float maxOff = std::max(0.0f, it->contentH - it->rect.h);
-            if (maxOff <= 0)
-                return false;
-            float& off = scrollOffsets[it->id];
+    // Start at the topmost scroll area under the pointer, then walk its enclosing scroll chain.
+    // A nested list with no overflow (or already at its end) forwards the wheel to the outer area,
+    // so scrolling keeps working while the pointer sits over an inner control such as a key row.
+    int idx = -1;
+    for (int i = (int)prevScrollAreas.size() - 1; i >= 0; --i) {
+        if (prevScrollAreas[(size_t)i].rect.contains(mx, my)) {
+            idx = i;
+            break;
+        }
+    }
+    while (idx >= 0 && idx < (int)prevScrollAreas.size()) {
+        const ScrollAreaInfo& area = prevScrollAreas[(size_t)idx];
+        float maxOff = std::max(0.0f, area.contentH - area.rect.h);
+        if (maxOff > 0.0f) {
+            float& off = scrollOffsets[area.id];
             float next = std::clamp(off - delta, 0.0f, maxOff);
             if (next != off) {
                 off = next;
                 return true;
             }
-            return false;
         }
+        idx = area.parent;
     }
     return false;
 }

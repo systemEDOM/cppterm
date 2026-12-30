@@ -11,7 +11,7 @@
 
 constexpr const char* DEMO_PASSWORD = "demo";
 #ifndef CPPTERM_VERSION
-#define CPPTERM_VERSION "0.2.6"
+#define CPPTERM_VERSION "0.2.7"
 #endif
 constexpr const char* CURRENT_VERSION = CPPTERM_VERSION;
 constexpr float FILES_DOCK_MIN_W = 1100.0f;
@@ -39,7 +39,8 @@ enum class Overlay {
     ImportExport,
     Settings,
     Palette,
-    SplitMenu
+    SplitMenu,
+    TabMenu
 };
 enum class ToastKind { Success, Info, Danger };
 
@@ -125,6 +126,7 @@ struct KeychainState {
     std::vector<KeyImportCandidate> importCandidates;
     std::string importKeyType, importFingerprint, importPublicKey;
     bool importEncrypted = false;
+    bool scanning = false;  // ~/.ssh scan running on a worker thread
     std::string nameError, actionError;
     bool confirmRemove = false;
     bool returnToEditor = false;
@@ -215,6 +217,11 @@ struct ImportExportState {
 struct PaletteState {
     std::string query;
     int selected = 0;
+};
+
+struct TabMenuState {
+    int tabId = -1;
+    float x = 0.0f, y = 0.0f;
 };
 
 enum class Side { Local, Remote };

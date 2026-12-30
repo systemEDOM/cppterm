@@ -53,6 +53,7 @@ struct VtLine {
 struct VtSpan {
     std::string text;
     VtStyle style;
+    int cols = 0;  // display cells covered by text (avoids re-scanning UTF-8 while painting)
 };
 
 struct VtSnapshot {
@@ -111,6 +112,9 @@ public:
     void reset();
 
     VtSnapshot snapshot() const;
+    // Cached visible snapshot; invalidated on feed/resize/scroll/reset. Paint uses this to avoid
+    // rebuilding every row on frames where the terminal content did not change.
+    const VtSnapshot& snapshotRef() const;
     std::string visibleText() const;
     std::string allText() const;
     std::string encodeKey(VtKey key, int mods, uint32_t codepoint = 0) const;
@@ -158,6 +162,8 @@ private:
     std::string title_;
     std::string replies_;
     Parser parser_;
+    mutable VtSnapshot snapshotCache_;
+    mutable bool snapshotDirty_ = true;
     // UTF-8 decoder
     uint32_t utf8Cp_ = 0;
     int utf8Need_ = 0;
