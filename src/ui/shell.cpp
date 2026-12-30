@@ -963,6 +963,51 @@ void paintToasts(App& app, Ui& ui, const Palette& t, float w, float h) {
         g.popLayer();
 }
 
+void paintTabMenu(App& app, Ui& ui, const Palette& t, float w, float h) {
+    Gfx& g = *ui.g;
+    // Transparent scrim: catches clicks anywhere outside the menu so the popup dismisses.
+    ui.hit("overlay:scrim", Rect(0, 0, w, h));
+    if (app.tabMenu.tabId < 0)
+        return;
+
+    struct MenuItem {
+        const char* id;
+        const char* label;
+        Icon icon;
+    };
+    const MenuItem items[] = {
+        {"tab-menu:close", "Close", Icon::X},
+        {"tab-menu:close-all", "Close all", Icon::X},
+    };
+    const float pw = 184.0f, pad = 6.0f, rowH = 32.0f, iconSize = 14.0f;
+    const int count = (int)(sizeof(items) / sizeof(items[0]));
+    const float ph = pad * 2.0f + rowH * (float)count;
+    float px = std::clamp(app.tabMenu.x, 6.0f, std::max(6.0f, w - pw - 6.0f));
+    float py = std::clamp(app.tabMenu.y, 6.0f, std::max(6.0f, h - ph - 6.0f));
+    Rect panel(px, py, pw, ph);
+    g.shadow(panel, metrics::R_MD, 6.0f, t.shadow);
+    g.fillRound(panel, metrics::R_MD, t.panel);
+    g.strokeRound(panel, metrics::R_MD, t.overlay_border, 1.0f);
+    ui.hit("tab-menu:panel", panel);
+
+    float y = py + pad;
+    for (int i = 0; i < count; ++i) {
+        const MenuItem& it = items[i];
+        Rect r(px + pad, y, pw - pad * 2.0f, rowH);
+        bool hover = ui.isHot(it.id);
+        bool press = ui.isActive(it.id);
+        Color fill = press ? t.press : hover ? t.hover : Color::transparent();
+        if (fill.a > 0)
+            g.fillRound(r, metrics::R_SM, fill);
+        drawIcon(g, it.icon, Rect(r.x + 9.0f, r.cy() - iconSize * 0.5f, iconSize, iconSize),
+                 hover || press ? t.text : t.muted);
+        g.drawText(Rect(r.x + 9.0f + iconSize + 9.0f, r.y, r.w - (9.0f + iconSize + 9.0f) - 8.0f, r.h), it.label,
+                   ts::SMALL_MEDIUM, t.text, HAlign::Left, VAlign::Middle);
+        ui.hit(it.id, r);
+        y += rowH;
+    }
+}
+
 void paintShell(App& app, Ui& ui, const Palette& t, float w, float h) {
     Gfx& g = *ui.g;
     g.fillRect(Rect(0, 0, w, h), t.bg);
@@ -1142,6 +1187,20 @@ bool cmdShell(App& app, const std::string& id) {
         app.openSplitMenu("split-action");
         return true;
     }
+    if (id == "tab-menu:close") {
+        int tid = app.tabMenu.tabId;
+        app.closeOverlay();
+        if (tid >= 0)
+            app.closeTab(tid);
+        return true;
+    }
+    if (id == "tab-menu:close-all") {
+        app.closeOverlay();
+        app.closeAllTabs();
+        return true;
+    }
+    if (id == "tab-menu:panel")
+        return true;
     if (starts("tab-close:")) {
         try {
             app.closeTab(std::stoi(id.substr(10)));

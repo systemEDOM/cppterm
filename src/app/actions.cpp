@@ -352,6 +352,32 @@ bool App::dropExternalSftpFiles(float x, float y, const std::vector<std::string>
     return true;
 }
 
+bool App::onRightClick(float x, float y, const std::string& hitId) {
+    touchActivity();
+    if (mode != AppMode::Unlocked || updater.restartConfirm)
+        return false;
+    if (overlay == Overlay::TabMenu) {
+        closeOverlay();
+        return true;
+    }
+    if (overlay != Overlay::None)
+        return false;
+    int tid = -1;
+    try {
+        if (hitId.rfind("tab:", 0) == 0)
+            tid = std::stoi(hitId.substr(4));
+        else if (hitId.rfind("tab-close:", 0) == 0)
+            tid = std::stoi(hitId.substr(10));
+    } catch (...) {
+        tid = -1;
+    }
+    if (tid >= 0 && tabById(tid)) {
+        openTabMenu(tid, x, y);
+        return true;
+    }
+    return false;
+}
+
 void App::onMouseDown(float x, float y, const std::string& hitId, bool doubleClick) {
     touchActivity();
     // A fresh press always starts clean, so a missed release (Alt+Tab, focus loss) can never stick.

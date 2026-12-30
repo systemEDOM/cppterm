@@ -147,7 +147,8 @@ struct CanvasController {
 
     void syncTransitions() {
         if (app->overlay != prevOverlay) {
-            if (app->overlay != Overlay::None)
+            // Context menus should appear instantly rather than fading in like modal dialogs.
+            if (app->overlay != Overlay::None && app->overlay != Overlay::TabMenu)
                 startOverlayIn();
             else {
                 overlayAnim->stop();
@@ -304,10 +305,18 @@ struct CanvasController {
     }
     void mousePress(QMouseEvent* e, QWidget* widget) {
         widget->setFocus(Qt::MouseFocusReason);
-        if (e->button() != Qt::LeftButton)
-            return;
         mx = (float)e->position().x();
         my = (float)e->position().y();
+        if (e->button() == Qt::RightButton) {
+            ui->mouseMove(mx, my);
+            const std::string hit = ui->hitAt(mx, my);
+            if (app->onRightClick(mx, my, hit))
+                afterUserAction();
+            updateCursor();
+            return;
+        }
+        if (e->button() != Qt::LeftButton)
+            return;
         leftDown = true;
         ui->mouseMove(mx, my);
         ui->mouseDown(mx, my);

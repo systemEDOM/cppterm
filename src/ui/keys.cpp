@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace cppterm::ui;
@@ -239,16 +241,17 @@ void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, 
             float b1W = widgets::btnWidth(ui, "Choose private key\xE2\x80\xA6", true, true);
             float b2W = widgets::btnWidth(ui, "Scan ~/.ssh", true, true);
             const char* pickLabel = "Choose private key\xE2\x80\xA6";
+            const char* scanLabel = kc.scanning ? "Scanning\xE2\x80\xA6" : "Scan ~/.ssh";
             if (!m.wrapButtons) {
                 widgets::btn(ui, "key-form:pick-file", Rect(ix, cy, b1W, 28.0f), pickLabel, BtnKind::Secondary, t, true,
                              true, Icon::FileText, 14.0f);
-                widgets::btn(ui, "key-form:scan-ssh", Rect(ix + b1W + 6.0f, cy, b2W, 28.0f), "Scan ~/.ssh",
-                             BtnKind::Secondary, t, true, true, Icon::Search, 14.0f);
+                widgets::btn(ui, "key-form:scan-ssh", Rect(ix + b1W + 6.0f, cy, b2W, 28.0f), scanLabel,
+                             BtnKind::Secondary, t, true, !kc.scanning, Icon::Search, 14.0f);
             } else {
                 widgets::btn(ui, "key-form:pick-file", Rect(ix, cy, b1W, 28.0f), pickLabel, BtnKind::Secondary, t, true,
                              true, Icon::FileText, 14.0f);
-                widgets::btn(ui, "key-form:scan-ssh", Rect(ix, cy + 34.0f, b2W, 28.0f), "Scan ~/.ssh",
-                             BtnKind::Secondary, t, true, true, Icon::Search, 14.0f);
+                widgets::btn(ui, "key-form:scan-ssh", Rect(ix, cy + 34.0f, b2W, 28.0f), scanLabel,
+                             BtnKind::Secondary, t, true, !kc.scanning, Icon::Search, 14.0f);
             }
             cy += m.importButtonsH + 10.0f;
         }
@@ -256,7 +259,8 @@ void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, 
         // Selected source
         {
             bool hasPath = !kc.importPath.empty();
-            std::string src = hasPath ? kc.importPath : "No private key selected yet.";
+            std::string src = hasPath ? kc.importPath
+                                      : (kc.scanning ? "Scanning ~/.ssh\xE2\x80\xA6" : "No private key selected yet.");
             drawIcon(g, Icon::FileText, Rect(ix, cy + 3.0f, 14.0f, 14.0f), hasPath ? t.muted : t.faint);
             g.drawText(Rect(ix + 14.0f + 7.0f, cy, iw - 21.0f, m.sourceH), src, ts::SMALL,
                        hasPath ? t.text_soft : t.faint, HAlign::Left, VAlign::Middle, (unsigned)TextFlags::Ellipsis);
@@ -373,6 +377,7 @@ void drawKeyForm(Ui& ui, App& app, const Palette& t, float x, float y, float w, 
 // Drops the in-progress form (generate or import) while keeping the selected key.
 void resetKeyForm(KeychainState& kc) {
     kc.form = KeyForm::None;
+    kc.scanning = false;
     kc.name.clear();
     kc.passphrase.clear();
     kc.keyText.clear();
@@ -973,18 +978,48 @@ void paintKnownHosts(App& app, Ui& ui, const Palette& t, float w, float h) {
     paintKnownHostsImpl(app, ui, t, w, h);
 }
 
+bool App::pollKeyImportScan() {
+    if (!keyImportScan)
+        return false;
+    if (!keychain.scanning) {
+        keyImportScan.reset();
+        return false;
+    }
+    std::vector<KeyImportCandidate> candidates;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lk(keyImportScan->mutex);
+        if (!keyImportScan->done)
+            return false;
+        candidates = std::move(keyImportScan->candidates);
+        error = std::move(keyImportScan->error);
+    }
+    keyImportScan.reset();
+    keychain.scanning = false;
+    if (keychain.form != KeyForm::Import)
+        return true;
+    keychain.importCandidates = std::move(candidates);
+    keychain.actionError = std::move(error);
+    if (keychain.importCandidates.size() == 1)
+        applyImportCandidate(*this, 0);
+    return true;
+}
+
 bool cmdKeychain(App& app, const std::string& id) {
     KeychainState& kc = app.keychain;
     if (id == "keychain:dialog")
         return true;
 
     if (id == "key-form:generate" || id == "key-form:import") {
+        app.keyImportScan.reset();
         resetKeyForm(kc);
         kc.form = id == "key-form:generate" ? KeyForm::Generate : KeyForm::Import;
         kc.confirmRemove = false;
         return true;
     }
     if (id == "key-form:pick-file") {
+        app.keyImportScan.reset();
+        kc.scanning = false;
         std::string path;
         if (app.nativeDialogs)
             path = platform::chooseOpenFile("Choose private key", {{"All files", "*.*"}});
@@ -1010,6 +1045,10 @@ bool cmdKeychain(App& app, const std::string& id) {
         return true;
     }
     if (id == "key-form:scan-ssh") {
+        if (kc.scanning)
+            return true;
+        // Reading and parsing every key in ~/.ssh can block on slow or network-mounted home
+        // directories, so run the scan on a worker thread and publish the result on the UI tick.
         std::string dir = platform::homeDir();
         std::string sep = platform::pathSeparator();
         if (!dir.empty() && dir.back() != '\\' && dir.back() != '/')
@@ -1019,27 +1058,34 @@ bool cmdKeychain(App& app, const std::string& id) {
         existing.reserve(app.data.keys.size());
         for (const auto& k : app.data.keys)
             existing.push_back(k.fingerprint_sha256);
-        std::vector<cppterm::KeyFileCandidate> found = cppterm::scanSshDirectory(dir, existing);
         kc.importCandidates.clear();
-        for (const auto& c : found) {
-            KeyImportCandidate cand;
-            cand.path = c.path;
-            cand.name = c.name;
-            cand.key_type = c.key_type;
-            cand.fingerprint_sha256 = c.fingerprint_sha256;
-            cand.encrypted = c.encrypted;
-            cand.already_imported = c.already_imported;
-            kc.importCandidates.push_back(std::move(cand));
-        }
         kc.importPath.clear();
         clearImportPreview(kc);
         kc.nameError.clear();
         kc.actionError.clear();
-        if (found.empty()) {
-            kc.actionError = "No OpenSSH private keys found in ~/.ssh.";
-        } else if (found.size() == 1) {
-            applyImportCandidate(app, 0);
-        }
+        kc.scanning = true;
+        auto scan = std::make_shared<KeyImportScanState>();
+        app.keyImportScan = scan;
+        std::thread([scan, dir, existing = std::move(existing)]() {
+            std::vector<cppterm::KeyFileCandidate> found = cppterm::scanSshDirectory(dir, existing);
+            std::vector<KeyImportCandidate> candidates;
+            candidates.reserve(found.size());
+            for (const auto& c : found) {
+                KeyImportCandidate cand;
+                cand.path = c.path;
+                cand.name = c.name;
+                cand.key_type = c.key_type;
+                cand.fingerprint_sha256 = c.fingerprint_sha256;
+                cand.encrypted = c.encrypted;
+                cand.already_imported = c.already_imported;
+                candidates.push_back(std::move(cand));
+            }
+            std::string error = candidates.empty() ? "No OpenSSH private keys found in ~/.ssh." : "";
+            std::lock_guard<std::mutex> lk(scan->mutex);
+            scan->candidates = std::move(candidates);
+            scan->error = std::move(error);
+            scan->done = true;
+        }).detach();
         return true;
     }
     if (id.rfind("key-import-pick:", 0) == 0) {
@@ -1049,6 +1095,7 @@ bool cmdKeychain(App& app, const std::string& id) {
         return true;
     }
     if (id == "key-form:cancel") {
+        app.keyImportScan.reset();
         resetKeyForm(kc);
         return true;
     }
@@ -1060,6 +1107,7 @@ bool cmdKeychain(App& app, const std::string& id) {
     if (id.rfind("key-select:", 0) == 0) {
         std::string keyId = id.substr(std::string("key-select:").size());
         if (app.keyIndex(keyId) >= 0) {
+            app.keyImportScan.reset();
             resetKeyForm(kc);
             kc.selected = keyId;
             kc.confirmRemove = false;

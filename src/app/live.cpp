@@ -656,6 +656,8 @@ void LiveBackend::enterLocked(App& app, bool explicitLock, const std::string& er
     app.overlay = Overlay::None;
     app.locked = LockedState{};
     app.locked.error = error;
+    app.tabMenu = TabMenuState{};
+    app.keyImportScan.reset();
     app.tabs.clear();
     app.activeTab.reset();
     app.splitTab.reset();
@@ -891,6 +893,9 @@ void App::liveBoot() {
     hostForm = HostForm{};
     onboarding = OnboardingState{};
     locked = LockedState{};
+    palette = PaletteState{};
+    tabMenu = TabMenuState{};
+    keyImportScan.reset();
     sftp = SftpState::blank();
     fwdRunning.clear();
     toasts.clear();

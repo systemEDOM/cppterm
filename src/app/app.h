@@ -3,6 +3,7 @@
 #include "app/state.h"
 #include "ui/ui.h"
 #include <memory>
+#include <mutex>
 
 struct LiveBackend;
 class VtTerminal;
@@ -15,6 +16,14 @@ struct SftpDragRow {
     Rect rect;
     int index = -1;
     bool folder = false;
+};
+
+// Shared hand-off between the ~/.ssh scan worker thread and the UI thread.
+struct KeyImportScanState {
+    std::mutex mutex;
+    bool done = false;
+    std::vector<KeyImportCandidate> candidates;
+    std::string error;
 };
 
 class App {
@@ -46,7 +55,9 @@ public:
     ForwardState fwd;
     ImportExportState ie;
     PaletteState palette;
+    TabMenuState tabMenu;
     SftpState sftp;
+    std::shared_ptr<KeyImportScanState> keyImportScan;
     LiveUpdaterUi updater;
     LiveSecurityUi security;
 
@@ -134,7 +145,9 @@ public:
     void connectQuickDemo(const std::string& input);
     void activateTab(int tabId, int pane = 0);
     void closeTab(int tabId, bool force = false);
+    void closeAllTabs();
     bool closeTabConfirmNeeded(const Tab& tab) const;
+    void openTabMenu(int tabId, float x, float y);
 
     // ---- overlay open/close ----
     void closeOverlay();
@@ -167,6 +180,10 @@ public:
     void dispatch(const std::string& id);
     // hitId is the Ui hit under the press (empty when none); doubleClick is true for a double-click press.
     void onMouseDown(float x, float y, const std::string& hitId = "", bool doubleClick = false);
+    // Right-click opens the tab context menu when the pointer is over a tab chip.
+    bool onRightClick(float x, float y, const std::string& hitId);
+    // Drains a finished background ~/.ssh scan into the keychain import form; true when updated.
+    bool pollKeyImportScan();
     // Returns true when a drag consumed the gesture: the canvas suppresses the click dispatch.
     bool onMouseUp(float x, float y);
     void onMouseMove(float x, float y);
@@ -221,6 +238,7 @@ void paintForwarding(App& app, Ui& ui, const Palette& t, float w, float h);
 void paintImportExport(App& app, Ui& ui, const Palette& t, float w, float h);
 void paintSettings(App& app, Ui& ui, const Palette& t, float w, float h);
 void paintPalette(App& app, Ui& ui, const Palette& t, float w, float h);
+void paintTabMenu(App& app, Ui& ui, const Palette& t, float w, float h);
 
 // SFTP / Files
 void paintSftp(App& app, Ui& ui, const Palette& t, float x, float y, float w, float h);

@@ -272,7 +272,7 @@ void paintLiveGrid(App& app, Ui& ui, const Palette& t, Tab& tab, Rect area, bool
         tab.liveCols = cols;
         tab.liveRows = rows;
     }
-    VtSnapshot snap = pane->vt->snapshot();
+    const VtSnapshot& snap = pane->vt->snapshotRef();
     Rect view(area.x + 15.0f, area.y + 13.0f, area.w - 30.0f, area.h - 26.0f);
     g.pushClip(view);
     TextStyle base = ts::term(px);
@@ -292,15 +292,20 @@ void paintLiveGrid(App& app, Ui& ui, const Palette& t, Tab& tab, Rect area, bool
             }
             if (st.dim)
                 fg = fg.withA(0.62f);
-            int colsSpan = std::max(1, utf8Cols(sp.text));
+            int colsSpan = sp.cols > 0 ? sp.cols : std::max(1, utf8Cols(sp.text));
             float spanW = colsSpan * cellW;
             if (bg != defBg)
                 g.fillRect(Rect(cx, y, spanW, lh), bg);
             TextStyle ts2 = base;
             if (st.bold)
                 ts2.face = FontFace::MonoBold;
-            std::string shown = st.concealed ? std::string(sp.text.size(), ' ') : sp.text;
-            g.drawTextAt(cx, y, shown, ts2, fg);
+            std::string concealed;
+            const std::string* shown = &sp.text;
+            if (st.concealed) {
+                concealed.assign(sp.text.size(), ' ');
+                shown = &concealed;
+            }
+            g.drawTextAt(cx, y, *shown, ts2, fg);
             if (st.underline)
                 g.fillRect(Rect(cx, y + lh - 3.0f, spanW, 1.2f), fg);
             if (st.strike)
